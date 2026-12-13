@@ -698,17 +698,28 @@ def _save_worker_log(rows):
         raise
 
 
-def _tracker_get(url, timeout=2):
+def _tracker_timeout_for(url, read_remote=6.0, read_lan=2.0):
+    host = urllib.parse.urlparse(url).hostname or ""
+    if host in ("127.0.0.1", "localhost") or host.startswith(("192.168.", "10.", "172.")):
+        return (0.6, read_lan)
+    return (2.5, read_remote)
+
+
+def _tracker_get(url, timeout=None):
     session = requests.Session()
     session.trust_env = False
     session.proxies = {"http": None, "https": None}
     try:
-        return session.get(url, timeout=timeout, headers={"X-Worker-Key": WORKER_REPORT_SECRET})
+        return session.get(
+            url,
+            timeout=timeout if timeout is not None else _tracker_timeout_for(url),
+            headers={"X-Worker-Key": WORKER_REPORT_SECRET},
+        )
     finally:
         session.close()
 
 
-def _tracker_post(url, payload=None, timeout=6, json=None):
+def _tracker_post(url, payload=None, timeout=None, json=None):
     if json is not None:
         payload = json
     parsed = urllib.parse.urlparse(url)
@@ -723,7 +734,8 @@ def _tracker_post(url, payload=None, timeout=6, json=None):
         session.trust_env = False
         session.proxies = {"http": None, "https": None}
         try:
-            return session.post(candidate, json=payload, timeout=timeout)
+            req_timeout = timeout if timeout is not None else _tracker_timeout_for(candidate, read_remote=10.0, read_lan=4.0)
+            return session.post(candidate, json=payload, timeout=req_timeout)
         except Exception as e:
             last = e
         finally:
@@ -748,7 +760,7 @@ def fetch_workers_cfg(force=False):
     def try_lan():
         for url in _tracker_url_candidates(include_scan=True):
             try:
-                live = _tracker_get(url + "/api/workers.json", timeout=0.45)
+                live = _tracker_get(url + "/api/workers.json", timeout=_tracker_timeout_for(url))
                 if live.status_code == 200:
                     hit = take(live.json())
                     if hit:
@@ -782,7 +794,7 @@ def fetch_workers_cfg(force=False):
             url = str(data.get("tracker_url") or "").strip().rstrip("/")
             if url:
                 try:
-                    live = _tracker_get(url + "/api/workers.json", timeout=0.45)
+                    live = _tracker_get(url + "/api/workers.json", timeout=_tracker_timeout_for(url))
                     if live.status_code == 200:
                         hit = take(live.json())
                         if hit:
@@ -884,7 +896,7 @@ def _try_live_profile_url(url, tried, errors):
         return None
     tried.add(url)
     try:
-        r = _tracker_get(url + "/api/workers.json", timeout=0.75)
+        r = _tracker_get(url + "/api/workers.json", timeout=_tracker_timeout_for(url))
         if r.status_code != 200:
             errors.append("%s HTTP %s" % (url, r.status_code))
             return None
@@ -19170,7 +19182,7 @@ def check_hwid():
         print(f"{C.R}Activation check failed: {e}{C.END}")
         return False
 
-VERSION = "1.0.3"
+VERSION = "1.0.4"
 VERSION_URL = "https://raw.githubusercontent.com/tektekthird-svg/ptallow/main/version.txt"
 UPDATE_URL = "https://raw.githubusercontent.com/tektekthird-svg/ptallow/main/justine_pogi.py"
 
