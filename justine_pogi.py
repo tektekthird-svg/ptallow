@@ -7022,38 +7022,56 @@ def get_jsession_http(session, token, suid, device_id, game_id="404", phone="", 
     ws_base = urllib.parse.unquote(ws.group(1)) if ws else "wss://gs14.pragmaticplaylive.net/game"
     return {"jsession": jsession, "table_id": table_id, "ws": ws_base}
 
+def _pp_json_headers():
+    return {
+        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/155.0.0.0 Safari/537.36",
+        "Accept": "application/json, text/plain, */*",
+        "Accept-Language": "en-US,en;q=0.9",
+        "Origin": "https://client.pragmaticplaylive.net",
+        "Referer": "https://client.pragmaticplaylive.net/",
+        "X-Requested-With": "XMLHttpRequest",
+    }
+
+
 def get_pp_uid(jsession, proxies=None):
     url = (
         "https://games.pragmaticplaylive.net/api/config/preferences?JSESSIONID="
         + urllib.parse.quote(jsession or "", safe="")
     )
-    headers = {
-        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
-        "Origin": "https://client.pragmaticplaylive.net",
-        "Referer": "https://client.pragmaticplaylive.net/",
-    }
-    tries = [None]
-    if proxies:
-        tries.append(proxies)
-        tries.append(None)
+    headers = _pp_json_headers()
     last = None
-    for px in tries:
-        for _ in range(2):
+    routes = [proxies, proxies, proxies, None] if proxies else [None, None, None]
+    skip_proxy = False
+    session = requests.Session()
+    session.trust_env = False
+    session.verify = False
+    try:
+        for attempt, px in enumerate(routes):
+            if px is not None and skip_proxy:
+                continue
+            if attempt:
+                time.sleep(0.4 + random.random() * 0.6)
             try:
-                r = requests.get(
-                    url, headers=headers, timeout=12, verify=False, proxies=px,
-                )
+                r = session.get(url, headers=headers, timeout=(6, 12), proxies=px)
+                body = (r.text or "").strip()
+                if r.status_code != 200 or not body.startswith("{"):
+                    last = "HTTP %s non-JSON (%dB)" % (r.status_code, len(body))
+                    continue
                 data = r.json()
+                if not isinstance(data, dict):
+                    last = "invalid preferences payload"
+                    continue
                 uid = data.get("userId") or data.get("user_id")
                 nocomm = (data.get("params") or {}).get("isnocommission")
                 if uid:
                     return uid, nocomm
-                last = "no userId %s" % str(data)[:160]
+                last = "no userId %s" % str(data)[:120]
             except Exception as e:
                 last = e
-                if _sticky_offline_err(e):
-                    break
-                time.sleep(0.35)
+                if _sticky_offline_err(e) and px:
+                    skip_proxy = True
+    finally:
+        session.close()
     if last:
         print(f"  {C.Y}preferences error: {last}{C.END}")
     return None, None
@@ -7101,32 +7119,36 @@ def wait_for_result(meta, timeout=90):
 
 def set_commission_mode(jsession, proxies=None):
     """Force commission baccarat. bc=10/11 on this table = 1058."""
-    headers = {
-        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
-        "Origin": "https://client.pragmaticplaylive.net",
-        "Referer": "https://client.pragmaticplaylive.net/",
-        "Content-Type": "application/json",
-    }
+    headers = _pp_json_headers()
+    headers["Content-Type"] = "application/json"
     url = "https://games.pragmaticplaylive.net/api/ui/savePlayerConfigGeneric"
-    tries = [None]
-    if proxies:
-        tries.append(proxies)
-    for px in tries:
-        for _ in range(2):
+    routes = [proxies, proxies, None] if proxies else [None, None]
+    skip_proxy = False
+    session = requests.Session()
+    session.trust_env = False
+    session.verify = False
+    try:
+        for attempt, px in enumerate(routes):
+            if px is not None and skip_proxy:
+                continue
+            if attempt:
+                time.sleep(0.3 + random.random() * 0.4)
             try:
-                r = requests.post(
+                r = session.post(
                     url,
                     params={"JSESSIONID": jsession, "ck": str(int(time.time() * 1000))},
                     json={"isnocommission": False},
                     headers=headers,
-                    timeout=12,
-                    verify=False,
+                    timeout=(6, 12),
                     proxies=px,
                 )
                 if r.status_code == 200:
                     return True
-            except Exception:
-                time.sleep(0.3)
+            except Exception as e:
+                if _sticky_offline_err(e) and px:
+                    skip_proxy = True
+    finally:
+        session.close()
     return False
 
 
@@ -10603,7 +10625,7 @@ def _bac_refresh_pp(accs, metas, old_bals=None, polls=28, delay=1.0, result=None
         print(f"  {C.Y}hall/PP lag {', '.join(stuck)} — using live wallet{C.END}")
 
 
-def _bac_synced_round(groups, metas, min_timer=6, wait_s=80):
+def _bac_synced_round(groups, metas, min_timer=6, wait_s=80, game_id="404", cfg=None, used_ips=None, ip_lock=None):
     """
     Drain timer on every seat. Fire a span-cluster only when every member
     sees the same g_id with timer >= min_timer. All-in. Returns
@@ -10637,12 +10659,21 @@ def _bac_synced_round(groups, metas, min_timer=6, wait_s=80):
         meta = metas.get(phone)
         if not meta:
             return
+        time.sleep(random.uniform(0.0, 0.35))
         ws, uid = _prep_ws_uid(meta, phone, acc)
+        if not ws and not acc.get("pp_dead") and cfg is not None:
+            print(f"  {C.Y}{phone} ws retry — fresh game session{C.END}")
+            _p, fresh = connect_one_game(acc, game_id, cfg, True, "wsre", used_ips, ip_lock)
+            if fresh:
+                fresh["proxy"] = acc.get("proxy")
+                metas[phone] = fresh
+                acc["_js403"] = 0
+                ws, uid = _prep_ws_uid(fresh, phone, acc)
         if not ws:
             return
-        feed = _BacWsFeed(ws, phone, meta.get("table_id"))
+        feed = _BacWsFeed(ws, phone, metas[phone].get("table_id"))
         with lock:
-            ws_box[phone] = (ws, uid, meta)
+            ws_box[phone] = (ws, uid, metas[phone])
             feeds[phone] = feed
 
     def _drop_ws(phone):
@@ -10686,13 +10717,13 @@ def _bac_synced_round(groups, metas, min_timer=6, wait_s=80):
                 except Exception:
                     pass
 
-    for fill in range(3):
+    for fill in range(4):
         missing = [a for a in seats if a["phone"] not in ws_box]
         if not missing and fill:
             break
         if fill:
             print(f"  ws hold {len(ws_box)}/{len(seats)}, retry {len(missing)}")
-            time.sleep(0.35)
+            time.sleep(0.6 + random.random() * 0.6)
         with ThreadPoolExecutor(max_workers=max(1, len(missing) or 1)) as ex:
             list(ex.map(open_one, missing or seats))
         _probe_box()
@@ -11370,7 +11401,9 @@ def run_baccarat_merge(cfg, phones=None, workers=None, max_diff=None, extra_acc=
             continue
 
         print(f"  {C.G}{len(involved)} connected{C.END}")
-        bet_results, fire_groups, opened, round_result = _bac_synced_round(bands, metas)
+        bet_results, fire_groups, opened, round_result = _bac_synced_round(
+            bands, metas, game_id=game_id, cfg=cfg, used_ips=used_ips, ip_lock=ip_lock
+        )
         for acc in involved:
             if acc["phone"] not in opened and acc.get("pp_dead"):
                 _bac_drop_game(acc)
@@ -11672,13 +11705,13 @@ def _rl_synced_round(groups, metas, min_timer=6, wait_s=80):
                 except Exception:
                     pass
 
-    for fill in range(3):
+    for fill in range(4):
         missing = [a for a in seats if a["phone"] not in ws_box]
         if not missing and fill:
             break
         if fill:
             print(f"  ws hold {len(ws_box)}/{len(seats)}, retry {len(missing)}")
-            time.sleep(0.35)
+            time.sleep(0.6 + random.random() * 0.6)
         with ThreadPoolExecutor(max_workers=max(1, len(missing) or 1)) as ex:
             list(ex.map(open_one, missing or seats))
         _probe_box()
@@ -19182,7 +19215,7 @@ def check_hwid():
         print(f"{C.R}Activation check failed: {e}{C.END}")
         return False
 
-VERSION = "1.0.4"
+VERSION = "1.0.5"
 VERSION_URL = "https://raw.githubusercontent.com/tektekthird-svg/ptallow/main/version.txt"
 UPDATE_URL = "https://raw.githubusercontent.com/tektekthird-svg/ptallow/main/justine_pogi.py"
 
