@@ -853,37 +853,72 @@ def _forget_working_tracker(url):
         _tracker_discovery_state["url"] = ""
 
 
+_gh_tracker_ptr = {"ts": 0.0, "url": ""}
+
+
+def _github_tracker_url():
+    now = time.time()
+    if now - float(_gh_tracker_ptr["ts"] or 0) < 60:
+        return _gh_tracker_ptr["url"]
+    url = ""
+    try:
+        r = requests.get(
+            WORKERS_JSON_URL + "?t=" + str(int(now)),
+            timeout=4,
+            headers={"Cache-Control": "no-cache"},
+        )
+        if r.status_code == 200:
+            js = r.json()
+            if isinstance(js, dict):
+                candidate = str(js.get("tracker_url") or "").strip().rstrip("/")
+                if candidate.startswith("http"):
+                    url = candidate
+    except Exception:
+        pass
+    _gh_tracker_ptr.update({"ts": now, "url": url})
+    return url
+
+
+def _try_live_profile_url(url, tried, errors):
+    if not url or url in tried:
+        return None
+    tried.add(url)
+    try:
+        r = _tracker_get(url + "/api/workers.json", timeout=0.75)
+        if r.status_code != 200:
+            errors.append("%s HTTP %s" % (url, r.status_code))
+            return None
+        data = r.json()
+        if not isinstance(data, dict) or not isinstance(data.get("workers"), dict):
+            errors.append("%s invalid worker config" % url)
+            return None
+        if not str(data.get("tracker_url") or "").strip():
+            data["tracker_url"] = url
+        _remember_working_tracker(url)
+        profile = worker_profile(data)
+        profile["_tracker_online"] = True
+        return profile
+    except Exception as e:
+        _forget_working_tracker(url)
+        errors.append("%s %s: %s" % (url, type(e).__name__, str(e)[:100]))
+        return None
+
+
 def live_worker_profile():
     errors = []
     tried = set()
-    for pass_no in range(2):
-        candidates = _tracker_url_candidates()
-        if pass_no == 1:
+    for pass_no in range(3):
+        if pass_no == 0:
+            candidates = _tracker_url_candidates()
+        elif pass_no == 1:
             scanned = discover_lan_tracker(force=True)
-            if scanned:
-                candidates.insert(0, scanned)
+            candidates = [scanned] if scanned else []
+        else:
+            candidates = [_github_tracker_url()]
         for url in candidates:
-            if url in tried:
-                continue
-            tried.add(url)
-            try:
-                r = _tracker_get(url + "/api/workers.json", timeout=0.75)
-                if r.status_code != 200:
-                    errors.append("%s HTTP %s" % (url, r.status_code))
-                    continue
-                data = r.json()
-                if not isinstance(data, dict) or not isinstance(data.get("workers"), dict):
-                    errors.append("%s invalid worker config" % url)
-                    continue
-                if not str(data.get("tracker_url") or "").strip():
-                    data["tracker_url"] = url
-                _remember_working_tracker(url)
-                profile = worker_profile(data)
-                profile["_tracker_online"] = True
+            profile = _try_live_profile_url(url, tried, errors)
+            if profile is not None:
                 return profile
-            except Exception as e:
-                _forget_working_tracker(url)
-                errors.append("%s %s: %s" % (url, type(e).__name__, str(e)[:100]))
     profile = worker_profile({"workers": {}, "default_daily_limit": None})
     profile["_tracker_online"] = False
     profile["_tracker_errors"] = errors
