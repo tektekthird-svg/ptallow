@@ -5381,7 +5381,7 @@ def deposit_qr_rotate(acc, amount, auto_pay=False, used_ips=None, ip_lock=None, 
         if dep == "payfail_limit":
             acc["quota_skip"] = True
             acc["limit_skip"] = True
-            print(f"  {C.R}{phone} PayMongo QRPh limit reached — stop retry, wait for limit reset{C.END}")
+            print(f"  {C.R}{phone} PayMongo QRPh limit reached - stop retry, wait for limit reset{C.END}")
             return None
         if dep == "payfail_route":
             print(f"  {C.R}{phone} PayMongo route dead, stop QR rotate{C.END}")
