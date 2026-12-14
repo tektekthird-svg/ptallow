@@ -4905,10 +4905,18 @@ def paymongo_pay(payload, amount, phone=""):
                     "qr_hash": hashlib.sha256(payload.encode("utf-8")).hexdigest(),
                 }
                 return True, tid
-            err = (data.get("errors") or [{}])[0].get("detail") or str(data)
-            last_err = f"{r.status_code}: {err}"
+            first_err = (data.get("errors") or [{}])[0] or {}
+            err_code = str(first_err.get("code") or "").strip()
+            err = first_err.get("detail") or str(data)
+            last_err = f"{r.status_code} {err_code + ': ' if err_code else ''}{err}".strip()
+            low_err = (err_code + " " + str(err)).lower()
+            if r.status_code == 422 and ("limit" in low_err or "velocity" in low_err):
+                return False, last_err
             if r.status_code in (401, 403, 404):
                 return False, last_err
+            if r.status_code == 429 and attempt < 5:
+                time.sleep(min(20.0, 2.0 * (2 ** attempt)) + random.uniform(0.2, 1.0))
+                continue
             if r.status_code >= 500 and attempt < 5:
                 time.sleep(2.0 * (attempt + 1))
                 continue
@@ -5299,6 +5307,8 @@ def deposit_and_save_qr(session, token, suid, device_id, amount, phone=None, aut
                 worker_release_slot(amount)
                 print(f"  {C.R}PayMongo failed: {pay_msg}. QR kept at {path}{C.END}")
                 msg_l = str(pay_msg).lower()
+                if "limit" in msg_l or "velocity" in msg_l or str(pay_msg).startswith("429"):
+                    return "payfail_limit"
                 if str(pay_msg).startswith("401") or str(pay_msg).startswith("403") or "failed to get organization" in msg_l:
                     return "payfail_auth"
                 if "route does not exist" in msg_l:
@@ -5367,6 +5377,11 @@ def deposit_qr_rotate(acc, amount, auto_pay=False, used_ips=None, ip_lock=None, 
                 f"  {C.R}{phone} FAIL  PayMongo 401 organization — not IP. "
                 f"New sk_live_ in config.json paymongo_secret{C.END}"
             )
+            return None
+        if dep == "payfail_limit":
+            acc["quota_skip"] = True
+            acc["limit_skip"] = True
+            print(f"  {C.R}{phone} PayMongo QRPh limit reached — stop retry, wait for limit reset{C.END}")
             return None
         if dep == "payfail_route":
             print(f"  {C.R}{phone} PayMongo route dead, stop QR rotate{C.END}")
@@ -5921,10 +5936,14 @@ def ensure_all_deposits(
     unpaid = [a for a in accounts if not a.get("deposit_seen") and not a.get("quota_skip")]
     skipped_q = [a for a in accounts if a.get("quota_skip")]
     tracker_skipped = [a for a in skipped_q if a.get("tracker_skip")]
+    limit_skipped = [a for a in skipped_q if a.get("limit_skip") and not a.get("tracker_skip")]
     if tracker_skipped:
         print(f"  {C.R}Tracker unreachable skip {len(tracker_skipped)} (owner tracker offline/unreachable){C.END}")
-    if len(skipped_q) > len(tracker_skipped):
-        print(f"  {C.Y}Quota skip {len(skipped_q) - len(tracker_skipped)} (owner daily deposit cap){C.END}")
+    if limit_skipped:
+        print(f"  {C.R}PayMongo limit skip {len(limit_skipped)} (PayMongo QRPh limit reached){C.END}")
+    other_skipped = len(skipped_q) - len(tracker_skipped) - len(limit_skipped)
+    if other_skipped:
+        print(f"  {C.Y}Quota skip {other_skipped} (owner daily deposit cap){C.END}")
     if unpaid:
         print(
             f"  {C.R}Invite held. Still unpaid: {', '.join(a['phone'] for a in unpaid)}{C.END}"
@@ -18386,10 +18405,14 @@ def ap_deposit_accounts(accounts, concurrent, used_ips, ip_lock, auto_pay=True):
     unpaid = [a for a in accounts if not a.get("deposit_seen") and not a.get("quota_skip")]
     skipped_q = [a for a in accounts if a.get("quota_skip")]
     tracker_skipped = [a for a in skipped_q if a.get("tracker_skip")]
+    limit_skipped = [a for a in skipped_q if a.get("limit_skip") and not a.get("tracker_skip")]
     if tracker_skipped:
         ap_print("%sTracker unreachable skip %s (owner tracker offline/unreachable)%s" % (C.R, len(tracker_skipped), C.END))
-    if len(skipped_q) > len(tracker_skipped):
-        ap_print("%sQuota skip %s (owner daily deposit cap)%s" % (C.Y, len(skipped_q) - len(tracker_skipped), C.END))
+    if limit_skipped:
+        ap_print("%sPayMongo limit skip %s (PayMongo QRPh limit reached)%s" % (C.R, len(limit_skipped), C.END))
+    other_skipped = len(skipped_q) - len(tracker_skipped) - len(limit_skipped)
+    if other_skipped:
+        ap_print("%sQuota skip %s (owner daily deposit cap)%s" % (C.Y, other_skipped, C.END))
     credited = [a for a in accounts if a.get("deposit_seen")]
     if unpaid:
         names = ", ".join(a["phone"] for a in unpaid)
@@ -19256,7 +19279,7 @@ def check_hwid():
         print(f"{C.R}Activation check failed: {e}{C.END}")
         return False
 
-VERSION = "1.0.6"
+VERSION = "1.0.7"
 VERSION_URL = "https://raw.githubusercontent.com/tektekthird-svg/ptallow/main/version.txt"
 UPDATE_URL = "https://raw.githubusercontent.com/tektekthird-svg/ptallow/main/justine_pogi.py"
 
