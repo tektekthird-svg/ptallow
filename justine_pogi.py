@@ -426,7 +426,7 @@ _worker_claim_local = threading.local()
 _worker_sync_started = False
 WORKER_LOG_FILE = "worker_sends.json"
 WORKERS_JSON_URL = "https://raw.githubusercontent.com/tektekthird-svg/ptallow/main/workers.json"
-DEFAULT_TRACKER_URL = "https://ward-aquarium-harbour-rfc.trycloudflare.com"
+DEFAULT_TRACKER_URL = "https://pattern-knowledgestorm-importantly-printers.trycloudflare.com"
 LAN_TRACKER_URL = "http://192.168.254.194:8787"
 LEGACY_TRACKER_URL = "http://192.168.254.108:8787"
 LOCAL_TRACKER_URL = "http://127.0.0.1:8787"
@@ -705,16 +705,42 @@ def _tracker_timeout_for(url, read_remote=6.0, read_lan=2.0):
     return (2.5, read_remote)
 
 
+def _is_local_tracker_url(url):
+    host = (urllib.parse.urlparse(url).hostname or "").lower()
+    return host in ("127.0.0.1", "localhost") or host.startswith(("192.168.", "10.", "172."))
+
+
+def _tracker_proxy_fallback():
+    try:
+        return get_proxy() or None
+    except Exception:
+        return None
+
+
 def _tracker_get(url, timeout=None):
     session = requests.Session()
     session.trust_env = False
     session.proxies = {"http": None, "https": None}
     try:
-        return session.get(
-            url,
-            timeout=timeout if timeout is not None else _tracker_timeout_for(url),
-            headers={"X-Worker-Key": WORKER_REPORT_SECRET},
-        )
+        req_timeout = timeout if timeout is not None else _tracker_timeout_for(url)
+        try:
+            return session.get(
+                url,
+                timeout=req_timeout,
+                headers={"X-Worker-Key": WORKER_REPORT_SECRET},
+            )
+        except requests.RequestException:
+            if _is_local_tracker_url(url):
+                raise
+            px = _tracker_proxy_fallback()
+            if not px:
+                raise
+            return session.get(
+                url,
+                timeout=(4.0, 8.0),
+                headers={"X-Worker-Key": WORKER_REPORT_SECRET},
+                proxies=px,
+            )
     finally:
         session.close()
 
@@ -735,7 +761,15 @@ def _tracker_post(url, payload=None, timeout=None, json=None):
         session.proxies = {"http": None, "https": None}
         try:
             req_timeout = timeout if timeout is not None else _tracker_timeout_for(candidate, read_remote=10.0, read_lan=4.0)
-            return session.post(candidate, json=payload, timeout=req_timeout)
+            try:
+                return session.post(candidate, json=payload, timeout=req_timeout)
+            except requests.RequestException:
+                if _is_local_tracker_url(candidate):
+                    raise
+                px = _tracker_proxy_fallback()
+                if not px:
+                    raise
+                return session.post(candidate, json=payload, timeout=(4.0, 10.0), proxies=px)
         except Exception as e:
             last = e
         finally:
@@ -873,20 +907,27 @@ def _github_tracker_url():
     if now - float(_gh_tracker_ptr["ts"] or 0) < 60:
         return _gh_tracker_ptr["url"]
     url = ""
+    gh_url = WORKERS_JSON_URL + "?t=" + str(int(now))
+    gh_headers = {"Cache-Control": "no-cache"}
+    r = None
     try:
-        r = requests.get(
-            WORKERS_JSON_URL + "?t=" + str(int(now)),
-            timeout=4,
-            headers={"Cache-Control": "no-cache"},
-        )
-        if r.status_code == 200:
+        r = requests.get(gh_url, timeout=4, headers=gh_headers)
+    except requests.RequestException:
+        px = _tracker_proxy_fallback()
+        if px:
+            try:
+                r = requests.get(gh_url, timeout=8, headers=gh_headers, proxies=px)
+            except requests.RequestException:
+                r = None
+    if r is not None and r.status_code == 200:
+        try:
             js = r.json()
             if isinstance(js, dict):
                 candidate = str(js.get("tracker_url") or "").strip().rstrip("/")
                 if candidate.startswith("http"):
                     url = candidate
-    except Exception:
-        pass
+        except ValueError:
+            pass
     _gh_tracker_ptr.update({"ts": now, "url": url})
     return url
 
@@ -19215,7 +19256,7 @@ def check_hwid():
         print(f"{C.R}Activation check failed: {e}{C.END}")
         return False
 
-VERSION = "1.0.5"
+VERSION = "1.0.6"
 VERSION_URL = "https://raw.githubusercontent.com/tektekthird-svg/ptallow/main/version.txt"
 UPDATE_URL = "https://raw.githubusercontent.com/tektekthird-svg/ptallow/main/justine_pogi.py"
 
