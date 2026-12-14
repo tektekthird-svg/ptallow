@@ -412,6 +412,7 @@ _dead_ips = set()                  # exit IPs that could not reach the site
 _ip_to_proxy = {}                 # exit_ip -> last proxy dict that produced it
 _paymongo_lock = __import__("threading").Lock()
 _paymongo_last = 0.0
+_paymongo_limit_until = 0.0
 _paid_qr_seen = set()
 _paymongo_inflight = set()
 _paymongo_local = threading.local()
@@ -4832,9 +4833,16 @@ def _paymongo_secret():
 
 
 @_timed("paymongo.pay")
+def _paymongo_limit_remaining():
+    return max(0, int(_paymongo_limit_until - time.time()))
+
+
 def paymongo_pay(payload, amount, phone=""):
     """Pay one unique QRPh per account via v3 MPM execute. Amount in pesos."""
-    global _paymongo_last
+    global _paymongo_last, _paymongo_limit_until
+    left = _paymongo_limit_remaining()
+    if left > 0:
+        return False, "cooldown: PayMongo QRPh limit (%ds left)" % left
     payload = (payload or "").strip()
     if payload.startswith("GCSH"):
         return False, "GCash cashier payload"
@@ -4911,6 +4919,7 @@ def paymongo_pay(payload, amount, phone=""):
             last_err = f"{r.status_code} {err_code + ': ' if err_code else ''}{err}".strip()
             low_err = (err_code + " " + str(err)).lower()
             if r.status_code == 422 and ("limit" in low_err or "velocity" in low_err):
+                _paymongo_limit_until = time.time() + 300.0
                 return False, last_err
             if r.status_code in (401, 403, 404):
                 return False, last_err
@@ -5210,6 +5219,12 @@ def deposit_and_save_qr(session, token, suid, device_id, amount, phone=None, aut
     if amount <= 0:
         print(f"  {C.R}Deposit amount invalid{C.END}")
         return None
+    if auto_pay and _paymongo_limit_remaining() > 0:
+        if acc is not None:
+            acc["quota_skip"] = True
+            acc["limit_skip"] = True
+        print(f"  {C.R}{phone or ''} PayMongo limit cooldown ({_paymongo_limit_remaining()}s left), no new QR{C.END}")
+        return "payfail_limit"
     extra = {"dudd": device_id, "suid": suid}
     config_id, back_bonus = _recharge_tier_for_amount(session, token, extra, amount)
     body = {
@@ -5343,13 +5358,19 @@ def deposit_qr_rotate(acc, amount, auto_pay=False, used_ips=None, ip_lock=None, 
             )
             return {"_already": True, "_live_success": hist}
         if int(acc.get("_recharge_pending") or 0) > 0:
-            acc["dep_ok"] = True
-            acc["_hold_qr"] = True
+            pend_age = acc.get("_recharge_pending_age")
+            if (pend_age is None or pend_age < 600) or _worker_live_tid_for_phone(phone):
+                acc["dep_ok"] = True
+                acc["_hold_qr"] = True
+                print(
+                    f"  {C.Y}{phone} live PENDING {float(acc.get('_recharge_pending_amt') or 0):.0f}, "
+                    f"waiting first QR (no 2nd){C.END}"
+                )
+                return {"_already": True, "_pending": True}
             print(
-                f"  {C.Y}{phone} live PENDING {float(acc.get('_recharge_pending_amt') or 0):.0f}, "
-                f"waiting first QR (no 2nd){C.END}"
+                f"  {C.Y}{phone} stale unpaid PENDING {float(acc.get('_recharge_pending_amt') or 0):.0f} "
+                f"(>10m, no PayMongo tid), new QR ok{C.END}"
             )
-            return {"_already": True, "_pending": True}
     if acc.get("paymongo_tid"):
         acc["fresh_deposit"] = True
         print(f"  {C.Y}{phone} PayMongo already sent, no 2nd QR{C.END}")
@@ -5519,6 +5540,36 @@ def _recharge_row_success(row):
     return False
 
 
+def _parse_recharge_dt(raw):
+    s = str(raw or "").strip()
+    for fmt in ("%m/%d/%Y %H:%M:%S", "%Y-%m-%d %H:%M:%S", "%Y-%m-%dT%H:%M:%S"):
+        try:
+            return datetime.strptime(s[:19], fmt).replace(tzinfo=PH_TZ)
+        except Exception:
+            pass
+    return None
+
+
+def _worker_live_tid_for_phone(phone):
+    pk = phone_key(phone or "")
+    if not pk:
+        return ""
+    today = _ph_today()
+    for row in reversed(_load_worker_log() or []):
+        if not isinstance(row, dict):
+            continue
+        if phone_key(row.get("phone") or "") != pk:
+            continue
+        if str(row.get("date") or "") != today:
+            continue
+        if str(row.get("status") or "submitted").lower() in ("failed", "cancelled", "canceled"):
+            continue
+        tid = str(row.get("tid") or "").strip()
+        if tid:
+            return tid
+    return ""
+
+
 def _recharge_row_pesos(row):
     coins = (row or {}).get("coins")
     try:
@@ -5562,6 +5613,8 @@ def fetch_recharge_paid(acc, min_pesos=100):
     pend_n = 0
     pend_amt = 0.0
     pend_st = ""
+    pend_age = None
+    now_ts = datetime.now(PH_TZ)
     for it in rows:
         pesos = _recharge_row_pesos(it)
         st = _recharge_row_status(it)
@@ -5576,10 +5629,15 @@ def fetch_recharge_paid(acc, min_pesos=100):
         if pesos >= pend_amt:
             pend_amt = pesos
             pend_st = st or "pending"
+        dt = _parse_recharge_dt((it or {}).get("created_at"))
+        if dt is not None:
+            age = max(0, int((now_ts - dt).total_seconds()))
+            pend_age = age if pend_age is None else min(pend_age, age)
     acc["_recharge_status"] = best_st
     acc["_recharge_pending"] = pend_n
     acc["_recharge_pending_amt"] = pend_amt
     acc["_recharge_pending_status"] = pend_st
+    acc["_recharge_pending_age"] = pend_age
     if best + 0.001 >= float(min_pesos):
         return True, best
     return False, best
@@ -5764,11 +5822,13 @@ def _paymongo_in_flight(acc, amount):
     pend_amt = float(acc.get("_recharge_pending_amt") or 0)
     waits = int(acc.get("_pending_waits") or 0)
     if pend_n > 0:
-        acc["dep_ok"] = True
-        print(
-            f"  {C.Y}{phone} live PENDING {pend_amt:.0f}, waiting (no 2nd QR){C.END}"
-        )
-        return True
+        pend_age = acc.get("_recharge_pending_age")
+        if (pend_age is None or pend_age < 600) or _worker_live_tid_for_phone(phone):
+            acc["dep_ok"] = True
+            print(
+                f"  {C.Y}{phone} live PENDING {pend_amt:.0f}, waiting (no 2nd QR){C.END}"
+            )
+            return True
     if paid is None and acc.get("fresh_deposit"):
         acc["dep_ok"] = True
         print(f"  {C.Y}{phone} live history unread, waiting (no 2nd PayMongo){C.END}")
@@ -5873,6 +5933,12 @@ def retry_unpaid_deposit(acc, amount, used_ips, ip_lock, cfg, auto_pay=True, tag
     """Relogin + new QR after failure or five pending polls when force_redeposit=True."""
     if acc.get("quota_skip"):
         return False
+    if _paymongo_limit_remaining() > 0:
+        acc["quota_skip"] = True
+        acc["limit_skip"] = True
+        acc["dep_ok"] = False
+        print(f"  {C.R}{acc.get('phone')} PayMongo limit cooldown ({_paymongo_limit_remaining()}s left), skip redeposit{C.END}")
+        return False
     phone = acc["phone"]
     print(f"  {C.Y}{phone} retry deposit (relogin + new QR){C.END}")
     if _wallet_gained_deposit(acc, amount):
@@ -5891,6 +5957,12 @@ def retry_unpaid_deposit(acc, amount, used_ips, ip_lock, cfg, auto_pay=True, tag
     if not force_redeposit and not sent_this_run and _deposit_already_in(acc, amount):
         return True
     if force_redeposit:
+        if not acc.get("paymongo_tid"):
+            saved_tid = _worker_live_tid_for_phone(acc.get("phone"))
+            if saved_tid:
+                acc["paymongo_tid"] = saved_tid
+        if _paymongo_in_flight(acc, amount):
+            return True
         acc["paymongo_tid"] = None
         acc["paymongo_ref"] = ""
         acc["fresh_deposit"] = False
@@ -5949,7 +6021,7 @@ def ensure_all_deposits(
             f"  {C.R}Invite held. Still unpaid: {', '.join(a['phone'] for a in unpaid)}{C.END}"
         )
     else:
-        print(f"  {C.G}All {len(credited)} deposited. Invite can start.{C.END}")
+        print(f"  {C.G}Ready for invite: {len(credited)} credited ({len(skipped_q)} skipped). Invite can start.{C.END}")
     return credited
 
 def _mark_bonus_done(acc, why, pesos=None):
@@ -19279,7 +19351,7 @@ def check_hwid():
         print(f"{C.R}Activation check failed: {e}{C.END}")
         return False
 
-VERSION = "1.0.7"
+VERSION = "1.0.8"
 VERSION_URL = "https://raw.githubusercontent.com/tektekthird-svg/ptallow/main/version.txt"
 UPDATE_URL = "https://raw.githubusercontent.com/tektekthird-svg/ptallow/main/justine_pogi.py"
 
