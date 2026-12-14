@@ -5359,7 +5359,7 @@ def deposit_qr_rotate(acc, amount, auto_pay=False, used_ips=None, ip_lock=None, 
             return {"_already": True, "_live_success": hist}
         if int(acc.get("_recharge_pending") or 0) > 0:
             pend_age = acc.get("_recharge_pending_age")
-            if (pend_age is None or pend_age < 600) or _worker_live_tid_for_phone(phone):
+            if (pend_age is not None and pend_age < 120) or _worker_live_tid_for_phone(phone):
                 acc["dep_ok"] = True
                 acc["_hold_qr"] = True
                 print(
@@ -5823,13 +5823,13 @@ def _paymongo_in_flight(acc, amount):
     waits = int(acc.get("_pending_waits") or 0)
     if pend_n > 0:
         pend_age = acc.get("_recharge_pending_age")
-        if (pend_age is None or pend_age < 600) or _worker_live_tid_for_phone(phone):
+        if (pend_age is not None and pend_age < 120) or _worker_live_tid_for_phone(phone):
             acc["dep_ok"] = True
             print(
                 f"  {C.Y}{phone} live PENDING {pend_amt:.0f}, waiting (no 2nd QR){C.END}"
             )
             return True
-    if paid is None and acc.get("fresh_deposit"):
+    if paid is None and (acc.get("paymongo_tid") or _worker_live_tid_for_phone(phone)):
         acc["dep_ok"] = True
         print(f"  {C.Y}{phone} live history unread, waiting (no 2nd PayMongo){C.END}")
         return True
@@ -5943,7 +5943,11 @@ def retry_unpaid_deposit(acc, amount, used_ips, ip_lock, cfg, auto_pay=True, tag
     print(f"  {C.Y}{phone} retry deposit (relogin + new QR){C.END}")
     if _wallet_gained_deposit(acc, amount):
         return True
-    if not force_redeposit and _paymongo_in_flight(acc, amount):
+    if not acc.get("paymongo_tid"):
+        saved_tid = _worker_live_tid_for_phone(phone)
+        if saved_tid:
+            acc["paymongo_tid"] = saved_tid
+    if _paymongo_in_flight(acc, amount):
         return True
     sent_this_run = bool(acc.get("fresh_deposit") or acc.get("dep_ok"))
     if not force_redeposit and not sent_this_run and acc.get("session") and acc.get("token") and _deposit_already_in(acc, amount):
@@ -5952,17 +5956,11 @@ def retry_unpaid_deposit(acc, amount, used_ips, ip_lock, cfg, auto_pay=True, tag
         return False
     if _wallet_gained_deposit(acc, amount):
         return True
-    if not force_redeposit and _paymongo_in_flight(acc, amount):
+    if _paymongo_in_flight(acc, amount):
         return True
     if not force_redeposit and not sent_this_run and _deposit_already_in(acc, amount):
         return True
     if force_redeposit:
-        if not acc.get("paymongo_tid"):
-            saved_tid = _worker_live_tid_for_phone(acc.get("phone"))
-            if saved_tid:
-                acc["paymongo_tid"] = saved_tid
-        if _paymongo_in_flight(acc, amount):
-            return True
         acc["paymongo_tid"] = None
         acc["paymongo_ref"] = ""
         acc["fresh_deposit"] = False
@@ -19351,7 +19349,7 @@ def check_hwid():
         print(f"{C.R}Activation check failed: {e}{C.END}")
         return False
 
-VERSION = "1.0.8"
+VERSION = "1.0.9"
 VERSION_URL = "https://raw.githubusercontent.com/tektekthird-svg/ptallow/main/version.txt"
 UPDATE_URL = "https://raw.githubusercontent.com/tektekthird-svg/ptallow/main/justine_pogi.py"
 
