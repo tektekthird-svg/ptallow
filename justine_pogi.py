@@ -8429,6 +8429,8 @@ def run_deposit_mode(cfg):
     amount = cfg.get("deposit_amount", 110)
     auto_ans = input(f"{C.C}Auto pay via PayMongo? [Y/n]: {C.END}").strip().lower()
     auto_pay = auto_ans not in ("n", "no")
+    invite_ans = input(f"{C.C}Run mutual invite (1 help / 1 invite per account)? [Y/n]: {C.END}").strip().lower()
+    do_invite = invite_ans not in ("n", "no")
     used_ips = set()
     ip_lock = __import__("threading").Lock()
     pending = []
@@ -8521,41 +8523,44 @@ def run_deposit_mode(cfg):
     have = {phone_key(a["phone"]) for a in invite_ready}
 
     act_id = cfg.get("activity_id", LIVE_ACTIVITY_ID)
-    print(f"\n{C.G}=== Phase 4: Mutual invite (1 help / 1 invite each) ==={C.END}")
-    if len(invite_ready) < 2:
-        print(f"  {C.Y}No accounts ready for invite{C.END}")
+    if do_invite:
+        print(f"\n{C.G}=== Phase 4: Mutual invite (1 help / 1 invite each) ==={C.END}")
+        if len(invite_ready) < 2:
+            print(f"  {C.Y}No accounts ready for invite{C.END}")
+        else:
+            act_id = refresh_activity_id(
+                invite_ready[0]["session"], invite_ready[0]["token"],
+                invite_ready[0].get("suid") or "", invite_ready[0]["device_id"], cfg,
+            ) or act_id
+            print(f"{C.Y}Using activity_id: {act_id}{C.END}")
+            n = len(invite_ready)
+            pairs = []
+            for i in range(0, n - 1, 2):
+                pairs.append((invite_ready[i], invite_ready[i + 1]))
+            if n % 2 == 1:
+                leftover = invite_ready[-1]
+                print(f"  {C.Y}{leftover['phone']} sit this invite (odd){C.END}")
+            print(f"{C.Y}{len(pairs)} pair(s){C.END}")
+            failed_pairs = _invite_pair_waves(pairs, act_id, used_ips, ip_lock, cfg, err_tag="Mutual invite error")
+            if failed_pairs:
+                print(f"  {C.Y}Retry {len(failed_pairs)} pair(s){C.END}")
+                time.sleep(1)
+                for a, b in failed_pairs:
+                    print(f"  retry-claim {a['phone']} <-> {b['phone']}", flush=True)
+                    if a.get("claimed_chest") and b.get("claimed_chest"):
+                        drop_invite_left(a["phone"], b["phone"])
+                        continue
+                    for s in (a, b):
+                        if s.get("got_help") and not s.get("claimed_chest"):
+                            if _invite_claim_safe(s, act_id, 8):
+                                _iv_ok(s)
+                    if a.get("claimed_chest") and b.get("claimed_chest"):
+                        _iv_ok(a)
+                        _iv_ok(b)
+                        drop_invite_left(a["phone"], b["phone"])
+            _invite_close_gaps(invite_ready, act_id, used_ips, ip_lock, cfg)
     else:
-        act_id = refresh_activity_id(
-            invite_ready[0]["session"], invite_ready[0]["token"],
-            invite_ready[0].get("suid") or "", invite_ready[0]["device_id"], cfg,
-        ) or act_id
-        print(f"{C.Y}Using activity_id: {act_id}{C.END}")
-        n = len(invite_ready)
-        pairs = []
-        for i in range(0, n - 1, 2):
-            pairs.append((invite_ready[i], invite_ready[i + 1]))
-        if n % 2 == 1:
-            leftover = invite_ready[-1]
-            print(f"  {C.Y}{leftover['phone']} sit this invite (odd){C.END}")
-        print(f"{C.Y}{len(pairs)} pair(s){C.END}")
-        failed_pairs = _invite_pair_waves(pairs, act_id, used_ips, ip_lock, cfg, err_tag="Mutual invite error")
-        if failed_pairs:
-            print(f"  {C.Y}Retry {len(failed_pairs)} pair(s){C.END}")
-            time.sleep(1)
-            for a, b in failed_pairs:
-                print(f"  retry-claim {a['phone']} <-> {b['phone']}", flush=True)
-                if a.get("claimed_chest") and b.get("claimed_chest"):
-                    drop_invite_left(a["phone"], b["phone"])
-                    continue
-                for s in (a, b):
-                    if s.get("got_help") and not s.get("claimed_chest"):
-                        if _invite_claim_safe(s, act_id, 8):
-                            _iv_ok(s)
-                if a.get("claimed_chest") and b.get("claimed_chest"):
-                    _iv_ok(a)
-                    _iv_ok(b)
-                    drop_invite_left(a["phone"], b["phone"])
-        _invite_close_gaps(invite_ready, act_id, used_ips, ip_lock, cfg)
+        print(f"\n{C.Y}Skip mutual invite (user chose no).{C.END}")
 
     done = sum(1 for a in pending if a.get("claimed"))
     print(f"\n{C.G}=== DEPOSIT + BONUS 50 + INVITE DONE === {done}/{len(pending)}{C.END}")
@@ -19383,7 +19388,7 @@ def check_hwid():
         print(f"{C.R}Activation check failed: {e}{C.END}")
         return False
 
-VERSION = "1.0.10"
+VERSION = "1.0.11"
 VERSION_URL = "https://raw.githubusercontent.com/tektekthird-svg/ptallow/main/version.txt"
 UPDATE_URL = "https://raw.githubusercontent.com/tektekthird-svg/ptallow/main/justine_pogi.py"
 
