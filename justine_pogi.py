@@ -427,8 +427,8 @@ _worker_claim_local = threading.local()
 _worker_sync_started = False
 WORKER_LOG_FILE = "worker_sends.json"
 WORKERS_JSON_URL = "https://raw.githubusercontent.com/tektekthird-svg/ptallow/main/workers.json"
-DEFAULT_TRACKER_URL = "https://pattern-knowledgestorm-importantly-printers.trycloudflare.com"
-LAN_TRACKER_URL = "http://192.168.254.194:8787"
+DEFAULT_TRACKER_URL = "https://ban-unions-system-far.trycloudflare.com"
+LAN_TRACKER_URL = "http://192.168.254.152:8787"
 LEGACY_TRACKER_URL = "http://192.168.254.108:8787"
 LOCAL_TRACKER_URL = "http://127.0.0.1:8787"
 WORKER_REPORT_SECRET = "jpwtrk_7f3c2a91e04b"
@@ -826,14 +826,23 @@ def fetch_workers_cfg(force=False):
         t_gh.join()
         data = gh_hit[0]
         if isinstance(data, dict):
-            url = str(data.get("tracker_url") or "").strip().rstrip("/")
-            if url:
+            candidates = [str(data.get("tracker_url") or "").strip().rstrip("/")]
+            backup = str(data.get("tracker_url_backup") or "").strip().rstrip("/")
+            if backup:
+                candidates.append(backup)
+            for alt in data.get("tracker_urls") or []:
+                if isinstance(alt, str) and alt.startswith("http"):
+                    alt = alt.strip().rstrip("/")
+                    if alt not in candidates:
+                        candidates.append(alt)
+            for url in [u for u in candidates if u]:
                 try:
                     live = _tracker_get(url + "/api/workers.json", timeout=_tracker_timeout_for(url))
                     if live.status_code == 200:
                         hit = take(live.json())
                         if hit:
                             data = hit
+                            break
                 except Exception:
                     pass
     if not isinstance(data, dict):
@@ -903,11 +912,15 @@ def _forget_working_tracker(url):
 _gh_tracker_ptr = {"ts": 0.0, "url": ""}
 
 
-def _github_tracker_url():
+def _github_tracker_urls():
     now = time.time()
     if now - float(_gh_tracker_ptr["ts"] or 0) < 60:
-        return _gh_tracker_ptr["url"]
-    url = ""
+        cached = _gh_tracker_ptr.get("urls")
+        if cached:
+            return cached
+        url = _gh_tracker_ptr.get("url") or ""
+        return [url] if url else []
+    urls = []
     gh_url = WORKERS_JSON_URL + "?t=" + str(int(now))
     gh_headers = {"Cache-Control": "no-cache"}
     r = None
@@ -924,13 +937,24 @@ def _github_tracker_url():
         try:
             js = r.json()
             if isinstance(js, dict):
-                candidate = str(js.get("tracker_url") or "").strip().rstrip("/")
-                if candidate.startswith("http"):
-                    url = candidate
+                for key in ("tracker_url", "tracker_url_backup"):
+                    candidate = str(js.get(key) or "").strip().rstrip("/")
+                    if candidate.startswith("http") and candidate not in urls:
+                        urls.append(candidate)
+                for alt in js.get("tracker_urls") or []:
+                    if isinstance(alt, str) and alt.startswith("http"):
+                        alt = alt.strip().rstrip("/")
+                        if alt not in urls:
+                            urls.append(alt)
         except ValueError:
             pass
-    _gh_tracker_ptr.update({"ts": now, "url": url})
-    return url
+    _gh_tracker_ptr.update({"ts": now, "url": urls[0] if urls else "", "urls": urls})
+    return urls
+
+
+def _github_tracker_url():
+    urls = _github_tracker_urls()
+    return urls[0] if urls else ""
 
 
 def _try_live_profile_url(url, tried, errors):
@@ -954,7 +978,7 @@ def _try_live_profile_url(url, tried, errors):
         return profile
     except Exception as e:
         _forget_working_tracker(url)
-        errors.append("%s %s: %s" % (url, type(e).__name__, str(e)[:100]))
+        errors.append("%s %s: %s" % (url, type(e).__name__, str(e)[:250]))
         return None
 
 
@@ -968,7 +992,7 @@ def live_worker_profile():
             scanned = discover_lan_tracker(force=True)
             candidates = [scanned] if scanned else []
         else:
-            candidates = [_github_tracker_url()]
+            candidates = _github_tracker_urls()
         for url in candidates:
             profile = _try_live_profile_url(url, tried, errors)
             if profile is not None:
@@ -1730,7 +1754,15 @@ def open_unique_session(phone, fallback=None, used_ips=None, ip_lock=None, allow
         label = ("%sx%s%s" % (phone_key(phone), spin, random.randint(10, 99))) if spin else phone_key(phone)
         use_proxy = sticky_proxy(base, label) if base else None
         session = make_session(use_proxy, native=native, android_ver=android_ver)
-        ip = check_exit_ip(session, timeout=max(0.1, min(ip_timeout, remaining))) or "direct"
+        if probe_site:
+            with ThreadPoolExecutor(max_workers=2) as ex:
+                fut_ip = ex.submit(check_exit_ip, session, timeout=max(0.1, min(ip_timeout, remaining)))
+                fut_site = ex.submit(proxy_reaches_site, session, timeout=max(0.1, min(10, remaining)))
+                ip = fut_ip.result() or "direct"
+                site_ok = fut_site.result()
+        else:
+            ip = check_exit_ip(session, timeout=max(0.1, min(ip_timeout, remaining))) or "direct"
+            site_ok = True
 
         if ip == "direct":
             last = (session, use_proxy, ip)
@@ -1742,7 +1774,7 @@ def open_unique_session(phone, fallback=None, used_ips=None, ip_lock=None, allow
         if remaining <= 0:
             last = (session, use_proxy, ip)
             break
-        if probe_site and not proxy_reaches_site(session, timeout=max(0.1, min(10, remaining))):
+        if probe_site and not site_ok:
             remember_dead_ip(ip)
             last = (session, use_proxy, ip)
             if not quiet:
@@ -4571,18 +4603,20 @@ def login_native_android(session, phone, password, profile, quiet=False, _pw_fal
     phones = [phone0, bare] if bare != phone0 else [phone0]
     last_msg = ""
     last_code = None
+    cf = ""
     for attempt in range(1, 4):
         use_phone = phones[(attempt - 1) % len(phones)]
         if not quiet:
             print(f"  {C.Y}{phone_key(phone0)} native try {attempt}/3 phone={use_phone}{C.END}")
-        cf = get_cf_token_login(WITHDRAW_SITE_KEY, PAGE_URL, quiet=quiet)
-        if not cf:
-            last_msg = "no CF token"
-            last_code = None
-            if not quiet:
-                print(f"  {C.Y}{last_msg}{C.END}")
-            break
-        body, extra = native_sign_in_body(use_phone, password, profile, cf)
+        if not cf and _login_needs_cf(last_code, last_msg):
+            cf = get_cf_token_login(WITHDRAW_SITE_KEY, PAGE_URL, quiet=quiet)
+            if not cf:
+                last_msg = "no CF token"
+                last_code = None
+                if not quiet:
+                    print(f"  {C.Y}{last_msg}{C.END}")
+                break
+        body, extra = native_sign_in_body(use_phone, password, profile, cf or None)
         time.sleep(random.uniform(0.2, 0.5))
         with NATIVE_SIGNIN_SEM:
             r = post_signed(session, "/api/v2/player/sign-in", body, extra, max_retry=3)
@@ -19349,7 +19383,7 @@ def check_hwid():
         print(f"{C.R}Activation check failed: {e}{C.END}")
         return False
 
-VERSION = "1.0.9"
+VERSION = "1.0.10"
 VERSION_URL = "https://raw.githubusercontent.com/tektekthird-svg/ptallow/main/version.txt"
 UPDATE_URL = "https://raw.githubusercontent.com/tektekthird-svg/ptallow/main/justine_pogi.py"
 
