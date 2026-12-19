@@ -3293,11 +3293,21 @@ def _invite_close_gaps(accounts, act_id, used_ips, ip_lock, cfg, sit=None):
     for a in live:
         if a.get("claimed_chest"):
             _iv_ok(a)
-            continue
-        if a.get("got_help"):
-            print(f"  {C.C}{a['phone']} claim pending{C.END}", flush=True)
-            if _invite_claim_safe(a, act_id, 8):
-                _iv_ok(a)
+    pending_claims = [a for a in live if not a.get("claimed_chest") and a.get("got_help")]
+    if pending_claims:
+        with ThreadPoolExecutor(max_workers=max(1, min(4, len(pending_claims)))) as ex:
+            futs = {
+                ex.submit(_invite_claim_safe, a, act_id, 8): a
+                for a in pending_claims
+            }
+            for fut in as_completed(futs):
+                a = futs[fut]
+                print(f"  {C.C}{a['phone']} claim pending{C.END}", flush=True)
+                try:
+                    if fut.result():
+                        _iv_ok(a)
+                except Exception as e:
+                    print(f"  {C.R}claim {a['phone']}: {e}{C.END}", flush=True)
 
     holes = [a for a in live if not a.get("claimed_chest") and not a.get("got_help")]
     pairable = [a for a in holes if _invite_can_help(a)]
@@ -3364,6 +3374,7 @@ def _invite_close_gaps(accounts, act_id, used_ips, ip_lock, cfg, sit=None):
             print(f"  {C.R}invite_left fill: {e}{C.END}", flush=True)
 
     miss = []
+    last_claims = []
     for a in live:
         if a.get("claimed_chest"):
             _iv_ok(a)
@@ -3372,15 +3383,30 @@ def _invite_close_gaps(accounts, act_id, used_ips, ip_lock, cfg, sit=None):
             miss.append(a.get("phone"))
             continue
         if a.get("got_help"):
-            print(f"  {C.C}{a['phone']} last claim{C.END}", flush=True)
-            if _invite_claim_safe(a, act_id, 6):
-                _iv_ok(a)
-                continue
+            last_claims.append(a)
+            continue
         _iv_fail(a, "no chest")
         ap_save_log("INVITE FAIL %s no chest" % a.get("phone"))
-        if not a.get("got_help"):
-            add_invite_left(a.get("phone"))
+        add_invite_left(a.get("phone"))
         miss.append(a.get("phone"))
+    if last_claims:
+        with ThreadPoolExecutor(max_workers=max(1, min(4, len(last_claims)))) as ex:
+            futs = {
+                ex.submit(_invite_claim_safe, a, act_id, 6): a
+                for a in last_claims
+            }
+            for fut in as_completed(futs):
+                a = futs[fut]
+                print(f"  {C.C}{a['phone']} last claim{C.END}", flush=True)
+                try:
+                    if fut.result():
+                        _iv_ok(a)
+                        continue
+                except Exception as e:
+                    print(f"  {C.R}last claim {a['phone']}: {e}{C.END}", flush=True)
+                _iv_fail(a, "no chest")
+                ap_save_log("INVITE FAIL %s no chest" % a.get("phone"))
+                miss.append(a.get("phone"))
     ok_n = sum(1 for a in live if a.get("claimed_chest"))
     print(f"  {C.G}Invite claimed {ok_n}/{len(live)}{C.END}", flush=True)
     if miss:
@@ -8988,14 +9014,20 @@ def run_baccarat_crossbet(cfg):
     if meta_b:
         meta_b["proxy"] = b.get("proxy")
 
+    bet_jobs = []
     if meta_a:
-        place_baccarat_bet(meta_a, amt_a, "0", a["phone"])
+        bet_jobs.append((meta_a, amt_a, "0", a["phone"]))
     else:
         print(f"  {C.R}No session for A{C.END}")
     if meta_b:
-        place_baccarat_bet(meta_b, amt_b, "1", b["phone"])
+        bet_jobs.append((meta_b, amt_b, "1", b["phone"]))
     else:
         print(f"  {C.R}No session for B{C.END}")
+    if len(bet_jobs) > 1:
+        with ThreadPoolExecutor(max_workers=len(bet_jobs)) as ex:
+            list(ex.map(lambda job: place_baccarat_bet(job[0], job[1], job[2], job[3]), bet_jobs))
+    elif bet_jobs:
+        place_baccarat_bet(bet_jobs[0][0], bet_jobs[0][1], bet_jobs[0][2], bet_jobs[0][3])
 
     result = None
     if not (meta_a and meta_a.get("settled")) and not (meta_b and meta_b.get("settled")):
@@ -19388,7 +19420,7 @@ def check_hwid():
         print(f"{C.R}Activation check failed: {e}{C.END}")
         return False
 
-VERSION = "1.0.11"
+VERSION = "1.0.12"
 VERSION_URL = "https://raw.githubusercontent.com/tektekthird-svg/ptallow/main/version.txt"
 UPDATE_URL = "https://raw.githubusercontent.com/tektekthird-svg/ptallow/main/justine_pogi.py"
 
