@@ -1,0 +1,535 @@
+import hashlib
+import json
+import threading
+import time
+import urllib.parse
+from collections import Counter
+from concurrent.futures import ThreadPoolExecutor, as_completed
+from datetime import datetime, timezone
+
+import requests
+
+FANTAN_MODULE_VERSION = "1.0.28"
+GAME_ID = "fan-tan-3"
+PT_GAME_ID = "Fan_Tan_Classic"
+COMPANY_ID = "20"
+API_ROOT = "https://qm7.playmidas552.net/table/api"
+LAUNCH_URL = "https://support.qm7.playmidas552.net/api/kingmakerqm/launchGame"
+EXPERT_LOBBY_ID = "5f3b488984345c021a9cbf93"
+EXPERT_MIN_BET = 150.0
+BETTING_SECONDS = 13
+_SEAT_CACHE = {}
+_SEAT_CACHE_LOCK = threading.Lock()
+
+
+def close_sessions():
+    with _SEAT_CACHE_LOCK:
+        seats = list(_SEAT_CACHE.values())
+        _SEAT_CACHE.clear()
+    for seat in seats:
+        if seat.get("socket"):
+            seat["socket"].close()
+
+
+class FanTanError(Exception):
+    pass
+
+
+def _ts():
+    import testscript as ts
+    return ts
+
+
+def _headers(token="undefined"):
+    return {
+        "Game-Identifier": GAME_ID,
+        "X-Authentication-Token": token or "undefined",
+        "X-Client-Id": "null",
+        "Origin": "https://cdn.playmidas552.net",
+        "Referer": "https://cdn.playmidas552.net/",
+        "Accept": "*/*",
+        "Content-Type": "application/json;charset=UTF-8",
+    }
+
+
+def _network_error(exc):
+    return isinstance(exc, requests.RequestException)
+
+
+def _game_session(acc, direct=False):
+    ts = _ts()
+    session = requests.Session()
+    session.trust_env = False
+    session.verify = False
+    if not direct:
+        proxy = acc.get("proxy") or {}
+        session.proxies = dict(proxy) if isinstance(proxy, dict) else {}
+        if not session.proxies and acc.get("session") is not None:
+            session.proxies = dict(getattr(acc["session"], "proxies", {}) or {})
+    session.headers["User-Agent"] = getattr(ts, "PT_UA", None) or (
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+        "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/159.0.0.0 Safari/537.36"
+    )
+    return session
+
+
+def api(acc, method, path, token, body=None, timeout=12, signature=None):
+    headers = _headers(token)
+    if signature:
+        headers["payload-signature"] = signature
+    data = None if body is None else json.dumps(body, separators=(",", ":"))
+    error = None
+    for direct in (False, True):
+        if direct and path == "/bets/batch_create":
+            break
+        session = acc.get("_fantan_direct_session") if direct else acc.get("_fantan_game_session")
+        if session is None:
+            session = _game_session(acc, direct=direct)
+            acc["_fantan_direct_session" if direct else "_fantan_game_session"] = session
+        try:
+            response = session.request(
+                method, API_ROOT + path, headers=headers, data=data, timeout=timeout,
+            )
+            if response.status_code >= 400:
+                message = response.text[:300]
+                try:
+                    payload = response.json()
+                    message = payload.get("message") or payload.get("errors") or message
+                except ValueError:
+                    pass
+                raise FanTanError("HTTP %s: %s" % (response.status_code, message))
+            if not response.content:
+                return {}
+            try:
+                return response.json()
+            except ValueError as exc:
+                raise FanTanError("Non-JSON response from %s" % path) from exc
+        except FanTanError:
+            raise
+        except requests.RequestException as exc:
+            error = exc
+            if direct:
+                break
+    raise FanTanError("Fan Tan transport failed: %s" % error)
+
+
+def launch_params(acc):
+    ts = _ts()
+    token = acc.get("token") or ""
+    if not token:
+        raise FanTanError("No saved PT token")
+    response = ts.post_signed(
+        acc.get("session"), "/api/v2/jili/login",
+        {"token": token, "third_game_id": PT_GAME_ID, "company_id": COMPANY_ID},
+        {"dudd": acc.get("device_id") or "", "suid": acc.get("suid") or "",
+         "CaType": "KM", "token": token},
+        max_retry=1, timeout=15,
+    )
+    if response is None:
+        raise requests.ConnectionError("PT launch returned no response")
+    payload = response.json()
+    game_url = payload.get("game_url") or ""
+    if payload.get("code") not in (0, "0") or not game_url:
+        raise FanTanError("PT launch code=%s msg=%s" % (
+            payload.get("code"), payload.get("msg") or payload.get("message") or "",
+        ))
+    player_token = urllib.parse.parse_qs(urllib.parse.urlsplit(game_url).query).get("token", [""])[0]
+    if not player_token:
+        raise FanTanError("PT launch has no player token")
+    launch = acc["session"].get(
+        LAUNCH_URL, params={"playerToken": player_token, "gameId": GAME_ID},
+        allow_redirects=False, timeout=15,
+    )
+    location = launch.headers.get("Location") or launch.headers.get("location") or ""
+    params = urllib.parse.parse_qs(urllib.parse.urlsplit(location).query).get("params", [""])[0]
+    if launch.status_code != 302 or not params:
+        raise FanTanError("King Midas launch HTTP %s, no params" % launch.status_code)
+    return params
+
+
+def open_seat(acc):
+    last_error = None
+    for attempt in range(3):
+        try:
+            if attempt:
+                _ts().rotate_account_ip(acc, tag="ft%s" % attempt, verify=False)
+                acc.pop("_fantan_game_session", None)
+                acc.pop("_fantan_direct_session", None)
+            params = launch_params(acc)
+            data = api(acc, "POST", "/sessions", None, {"params": params}, timeout=15)
+            session = data.get("session") or {}
+            token = session.get("token") or ""
+            player = session.get("player") or {}
+            if not token or not player.get("id") or player.get("balance") is None:
+                raise FanTanError("Incomplete Fan Tan session")
+            lobbies = api(acc, "GET", "/lobbies", token).get("lobbies") or []
+            expert = [row for row in lobbies if row.get("id") == EXPERT_LOBBY_ID]
+            if len(expert) != 1:
+                raise FanTanError("Expert lobby is unavailable")
+            lobby = expert[0]
+            if (lobby.get("name") != "LOBBY 3" or
+                    float(lobby.get("minBet") or 0) != EXPERT_MIN_BET or
+                    not lobby.get("joinable")):
+                raise FanTanError("Expert lobby validation failed")
+            joined = api(acc, "POST", "/lobbies/%s/room_members" % EXPERT_LOBBY_ID, token)
+            member = joined.get("roomMember") or {}
+            room = member.get("room") or {}
+            if not room.get("id") or not str(room.get("name") or "").startswith("LOBBY 3 - "):
+                raise FanTanError("Did not join an Expert room")
+            if float(room.get("minBet") or 0) != EXPERT_MIN_BET:
+                raise FanTanError("Joined room is not Expert")
+            limits = room.get("betOptionLimits") or {}
+            odd_limit = float(limits.get("ft-odd") or 0)
+            even_limit = float(limits.get("ft-even") or 0)
+            if odd_limit < EXPERT_MIN_BET or even_limit < EXPERT_MIN_BET:
+                raise FanTanError("Expert Odd/Even limits are missing")
+            max_stake = min(odd_limit, even_limit)
+            acc["fantan_max_stake"] = max_stake
+            acc["balance"] = float(player["balance"])
+            if acc["balance"] > max_stake + 0.001:
+                raise FanTanError("balance %.2f exceeds Expert all-in cap %.0f" % (
+                    acc["balance"], max_stake,
+                ))
+            return {
+                "acc": acc, "token": token, "player_id": str(player["id"]),
+                "room_id": str(room["id"]), "room_name": room["name"],
+                "balance": float(player["balance"]), "socket": None,
+            }
+        except (requests.RequestException, FanTanError) as exc:
+            last_error = exc
+            if isinstance(exc, FanTanError) and "transport failed" not in str(exc):
+                break
+    raise FanTanError(str(last_error or "Fan Tan open failed"))
+
+
+def epoch(value):
+    if not value:
+        return 0.0
+    try:
+        return datetime.fromisoformat(str(value).replace("Z", "+00:00")).timestamp()
+    except (TypeError, ValueError):
+        return 0.0
+
+
+class SeatSocket:
+    def __init__(self, seat, proxy):
+        self.seat = seat
+        self.proxy = proxy
+        self.condition = threading.Condition()
+        self.stop = threading.Event()
+        self.player_ready = False
+        self.room_ready = False
+        self.last_message = 0.0
+        self.round_id = ""
+        self.state = ""
+        self.close_at = 0.0
+        self.skew = 0.0
+        self.result = None
+        self.balance = seat["balance"]
+        self.balance_at = 0.0
+        self.confirmed_batches = set()
+        self.thread = threading.Thread(target=self._run, daemon=True)
+        self.thread.start()
+
+    def _handle(self, message):
+        ts = _ts()
+        if message.startswith("0{"):
+            self.seat["ws"].send("40/player,")
+            self.seat["ws"].send("40/room,")
+            return
+        if message == "2":
+            self.seat["ws"].send("3")
+            return
+        if message.startswith("40/player"):
+            self.seat["ws"].send("42/player," + json.dumps(
+                ["subscribe", {"playerId": self.seat["player_id"]}], separators=(",", ":"),
+            ))
+            self.player_ready = True
+            return
+        if message.startswith("40/room"):
+            self.seat["ws"].send("42/room," + json.dumps(
+                ["subscribe", {"roomId": self.seat["room_id"]}], separators=(",", ":"),
+            ))
+            self.room_ready = True
+            return
+        if not message.startswith("42/"):
+            return
+        event, data = json.loads(message[message.index("["):])
+        if not isinstance(data, dict) or data.get("channelId") not in (
+                self.seat["room_id"], self.seat["player_id"]):
+            return
+        if event == "balanceUpdated":
+            balance = (data.get("player") or {}).get("balance")
+            if balance is not None:
+                with self.condition:
+                    self.balance = float(balance)
+                    self.balance_at = time.time()
+                    self.condition.notify_all()
+        elif event == "playerBet":
+            bet = data.get("bet") or {}
+            if bet.get("playerId") == self.seat["player_id"] and bet.get("betBatchId"):
+                self.confirmed_batches.add(str(bet["betBatchId"]))
+        elif event in ("roundStartBet", "roundCloseBet"):
+            rnd = data.get("round") or {}
+            if rnd.get("room", {}).get("id") != self.seat["room_id"]:
+                return
+            rid = str(rnd.get("id") or "")
+            if not rid:
+                return
+            server_now = epoch(rnd.get("currentTime"))
+            with self.condition:
+                self.round_id = rid
+                self.state = rnd.get("state") or ""
+                self.close_at = epoch(rnd.get("closeBetAt"))
+                self.skew = server_now - time.time() if server_now else 0.0
+                if event == "roundCloseBet" and rnd.get("betOptionsResult"):
+                    self.result = rnd
+                self.condition.notify_all()
+
+    def _run(self):
+        while not self.stop.is_set():
+            try:
+                raw = self.proxy.get("https") or self.proxy.get("http") if self.proxy else None
+                self.seat["ws"] = _ts()._ct_ws_open(raw)
+                while not self.stop.is_set():
+                    message = self.seat["ws"].recv()
+                    if not message:
+                        continue
+                    self.last_message = time.time()
+                    self._handle(message)
+            except Exception:
+                if self.stop.is_set():
+                    break
+                self.player_ready = False
+                self.room_ready = False
+                time.sleep(0.3)
+
+    def live(self):
+        return (self.player_ready and self.room_ready and self.last_message and
+                time.time() - self.last_message < 35)
+
+    def wait_ready(self, timeout=8):
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            if self.live():
+                return True
+            time.sleep(0.05)
+        return self.live()
+
+    def wait_open(self, used_rounds, timeout=40):
+        deadline = time.monotonic() + timeout
+        with self.condition:
+            while time.monotonic() < deadline and not self.stop.is_set():
+                if self.state == "betting" and self.round_id and self.round_id not in used_rounds:
+                    return self.round_id
+                self.condition.wait(0.15)
+        return ""
+
+    def seconds_left(self):
+        with self.condition:
+            if self.state != "betting" or not self.close_at:
+                return 0.0
+            return self.close_at - (time.time() + self.skew)
+
+    def wait_result(self, rid, timeout=25):
+        deadline = time.monotonic() + timeout
+        with self.condition:
+            while time.monotonic() < deadline:
+                if self.round_id == rid and self.result:
+                    return self.result
+                self.condition.wait(0.15)
+        return None
+
+    def close(self):
+        self.stop.set()
+        try:
+            self.seat["ws"].sock.close()
+        except Exception:
+            pass
+
+
+def bet_payload(side, amount):
+    bets = [{"betOption": side, "stakes": [amount]}]
+    return {"bets": bets}, json.dumps(bets, separators=(",", ":"))
+
+
+def bet_signature(token, compact_bets):
+    return hashlib.md5((token + compact_bets).encode("utf-8")).hexdigest()
+
+
+def place_bet(seat, side, amount):
+    body, compact = bet_payload(side, amount)
+    signature = bet_signature(seat["token"], compact)
+    response = api(seat["acc"], "POST", "/bets/batch_create", seat["token"],
+                   body, timeout=5, signature=signature)
+    bet_id = str((response.get("bet") or {}).get("id") or "")
+    batch_id = str((response.get("betBatch") or {}).get("id") or "")
+    if not bet_id or not batch_id or bet_id != batch_id:
+        raise FanTanError("Bet response has no matching bet/batch IDs")
+    return batch_id
+
+
+def seat_for(acc):
+    phone = acc["phone"]
+    with _SEAT_CACHE_LOCK:
+        cached = _SEAT_CACHE.get(phone)
+    if cached is not None and cached["acc"] is acc:
+        cached["balance"] = float(acc.get("balance") or 0)
+        return cached
+    seat = open_seat(acc)
+    seat["socket"] = SeatSocket(seat, acc.get("proxy") or {})
+    with _SEAT_CACHE_LOCK:
+        _SEAT_CACHE[phone] = seat
+    return seat
+
+
+def _paired_seats(seats, groups):
+    by_phone = {seat["acc"]["phone"]: seat for seat in seats}
+    output = []
+    for group in groups:
+        candidates = [by_phone[a["phone"]] for a in group if a["phone"] in by_phone]
+        if len(candidates) < 2:
+            continue
+        common_room, count = Counter(s["room_id"] for s in candidates).most_common(1)[0]
+        candidates = [s for s in candidates if s["room_id"] == common_room]
+        if count < 2:
+            continue
+        sides = _ts()._bac_group_sides(group) or {}
+        odd = sorted([s for s in candidates if sides.get(s["acc"]["phone"]) == "0"],
+                     key=lambda s: s["acc"]["phone"])
+        even = sorted([s for s in candidates if sides.get(s["acc"]["phone"]) == "1"],
+                      key=lambda s: s["acc"]["phone"])
+        n = min(len(odd), len(even))
+        output.extend((s, "ft-odd") for s in odd[:n])
+        output.extend((s, "ft-even") for s in even[:n])
+    return output
+
+
+def _settle(paired, results, rid, watcher):
+    outcome = watcher.wait_result(rid)
+    if not outcome:
+        return ["Settlement not confirmed: no roundCloseBet result for " + rid], ""
+    multipliers = outcome.get("betOptionsResult") or {}
+    if multipliers.get("ft-odd") is None or multipliers.get("ft-even") is None:
+        return ["Settlement not confirmed: incomplete Fan Tan result for " + rid], ""
+    result_name = "odd" if float(multipliers["ft-odd"]) >= 0 else "even"
+    expected = {}
+    for seat, side in paired:
+        if not results.get(seat["acc"]["phone"]):
+            continue
+        before = seat["balance"]
+        amount = int(float(seat["acc"].get("balance") or before))
+        multiplier = float(multipliers[side])
+        expected[seat["acc"]["phone"]] = round(
+            before - amount if multiplier < 0 else before + amount * multiplier, 2,
+        )
+    deadline = time.monotonic() + 32
+    while time.monotonic() < deadline:
+        missing = []
+        for seat, _side in paired:
+            phone = seat["acc"]["phone"]
+            if phone not in expected:
+                continue
+            if abs(seat["socket"].balance - expected[phone]) <= 0.02:
+                seat["acc"]["balance"] = seat["socket"].balance
+            else:
+                missing.append(seat)
+        if not missing:
+            return [], result_name
+        for seat in missing:
+            try:
+                api(seat["acc"], "POST", "/players/sync_balance", seat["token"], timeout=5)
+            except FanTanError:
+                pass
+        time.sleep(1.5)
+    return ["Settlement not confirmed: " + ", ".join(
+        seat["acc"]["phone"] for seat, _side in paired
+        if seat["acc"]["phone"] in expected
+        and abs(seat["socket"].balance - expected[seat["acc"]["phone"]]) > 0.02
+    )], result_name
+
+
+def play_groups(groups, workers=8):
+    ts = _ts()
+    accounts = list(dict.fromkeys(a["phone"] for group in groups for a in group))
+    account_map = {a["phone"]: a for group in groups for a in group}
+    seats = []
+    errors = []
+    with ThreadPoolExecutor(max_workers=max(1, min(workers, len(accounts)))) as pool:
+        futures = {pool.submit(seat_for, account_map[phone]): phone for phone in accounts}
+        for future in as_completed(futures):
+            phone = futures[future]
+            try:
+                seat = future.result()
+                seats.append(seat)
+                print("  %s Fan Tan Expert %s bal=%.2f" % (
+                    phone, seat["room_name"], seat["balance"],
+                ), flush=True)
+            except Exception as exc:
+                errors.append("%s: %s" % (phone, exc))
+                print("  %s Fan Tan connect: %s" % (phone, exc), flush=True)
+    if not seats:
+        return {phone: False for phone in accounts}, "", errors
+    try:
+        paired = _paired_seats(seats, groups)
+        if not paired:
+            return {phone: False for phone in accounts}, "", errors + ["No complete Expert pair"]
+        results = {phone: False for phone in accounts}
+        watcher = next((seat["socket"] for seat, _side in paired if seat["socket"].wait_ready()), None)
+        if watcher is None:
+            return results, "", errors + ["Expert sockets did not become ready"]
+        rid = watcher.wait_open(set(), timeout=40)
+        if not rid:
+            return results, "", errors + ["No fresh Expert betting round"]
+        left = watcher.seconds_left()
+        if left < 6:
+            used = {rid}
+            rid = watcher.wait_open(used, timeout=40)
+            if not rid:
+                return results, "", errors + ["Expert round closed before betting"]
+            left = watcher.seconds_left()
+        print("  Fan Tan Expert %s | round %s | %.1fs left" % (
+            watcher.seat["room_name"], rid, left,
+        ), flush=True)
+        if any(not seat["socket"].live() for seat, _side in paired):
+            return results, "", errors + ["A paired seat lost its socket; no bets sent"]
+        barrier = threading.Barrier(len(paired))
+        def fire(item):
+            seat, side = item
+            phone = seat["acc"]["phone"]
+            amount = int(float(seat["acc"].get("balance") or 0))
+            if amount < EXPERT_MIN_BET:
+                return phone, False, "below Expert minimum"
+            try:
+                barrier.wait(timeout=3)
+                batch_id = place_bet(seat, side, amount)
+                return phone, True, batch_id
+            except Exception as exc:
+                try:
+                    barrier.abort()
+                except Exception:
+                    pass
+                return phone, False, str(exc)
+        with ThreadPoolExecutor(max_workers=len(paired)) as pool:
+            fired = list(pool.map(fire, paired))
+        for phone, ok, message in fired:
+            results[phone] = ok
+            if not ok and "Fan Tan transport failed" in message:
+                errors.append("Settlement not confirmed: %s bet transport unknown" % phone)
+            print("  %s Fan Tan %s: %s" % (
+                phone, "accepted" if ok else "not accepted", message,
+            ), flush=True)
+        accepted_seats = [seat for seat, _side in paired if results[seat["acc"]["phone"]]]
+        for seat in accepted_seats:
+            deadline = time.monotonic() + 3
+            while time.monotonic() < deadline:
+                if seat["socket"].balance < seat["balance"]:
+                    break
+                time.sleep(0.05)
+        pending, result_name = _settle(paired, results, rid, watcher)
+        unresolved = pending
+        print("  Fan Tan result: %s" % (result_name or "unavailable"), flush=True)
+        return results, result_name, errors + unresolved
+    finally:
+        for seat in seats:
+            seat["balance"] = float(seat["acc"].get("balance") or 0)
