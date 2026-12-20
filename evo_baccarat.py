@@ -9,7 +9,7 @@ import urllib.parse
 from urllib.parse import urlsplit
 
 TABLE_ID = "NoCommBac0000001"
-EVO_MODULE_VERSION = "1.0.18"
+EVO_MODULE_VERSION = "1.0.20"
 COMPANY_ID = "3"
 GAME_URL_PATH = "/api/v2/jili/login"
 BET_SENDER_NEEDLE = "constructor(t){this.props=t,this.bet=this.bet.bind(this)"
@@ -320,6 +320,8 @@ class EvoSeat:
     def process_bet_state(self, state):
         if not isinstance(state, dict):
             return
+        was_placed = self.placed_once
+        was_accepted = self.accepted_once
         status = str(state.get("status") or "").lower()
         accepted_bets = state.get("acceptedBets") or {}
         rejected_bets = state.get("rejectedBets") or {}
@@ -337,6 +339,14 @@ class EvoSeat:
             self.rejected = ""
         if status in ("rejected", "cancelled") or rejected_bets:
             self.rejected = json.dumps(rejected_bets or state, ensure_ascii=False)[:500]
+        if self.placed_once and not was_placed:
+            print("  %s EVO chips registered: %s %s" % (
+                self.phone, self.side, self.amount,
+            ), flush=True)
+        if self.accepted_once and not was_accepted:
+            print("  %s EVO bet accepted: %s %s" % (
+                self.phone, self.side, self.amount,
+            ), flush=True)
 
     def process_message(self, message):
         if not isinstance(message, dict):
@@ -385,6 +395,9 @@ class EvoSeat:
             """,
             {"side": self.side, "amount": self.amount, "gameId": self.game_id},
         )
+        print("  %s EVO native bet sent: %s %s" % (
+            self.phone, self.side, self.amount,
+        ), flush=True)
 
     async def close(self):
         if self.context is not None:
@@ -398,11 +411,12 @@ class EvoSeat:
 
 
 async def drain_all(seats):
-    for seat in seats:
+    async def drain_one(seat):
         try:
-            await seat.drain()
+            await asyncio.wait_for(seat.drain(), timeout=5)
         except Exception as exc:
             seat.error = str(exc)
+    await asyncio.gather(*[drain_one(seat) for seat in seats])
 
 
 def select_fresh_betting_round(seats, minimum_remaining_ms=5000):
@@ -450,10 +464,24 @@ async def wait_bets_open(seats, timeout=100):
 
 async def wait_bet_confirmations(seats, timeout=65):
     deadline = time.monotonic() + timeout
+    last_progress = time.monotonic()
+    accepted_at = None
     while time.monotonic() < deadline:
         await drain_all(seats)
         if all(seat.accepted or seat.rejected or seat.error for seat in seats):
             return
+        if any(seat.accepted_once for seat in seats):
+            if accepted_at is None:
+                accepted_at = time.monotonic()
+            elif time.monotonic() - accepted_at >= 3:
+                return
+        if time.monotonic() - last_progress >= 5:
+            print("  EVO waiting: registered %d/%d | accepted %d | rejected %d" % (
+                sum(1 for seat in seats if seat.placed_once), len(seats),
+                sum(1 for seat in seats if seat.accepted_once),
+                sum(1 for seat in seats if seat.rejected),
+            ), flush=True)
+            last_progress = time.monotonic()
         await asyncio.sleep(0.12)
 
 
