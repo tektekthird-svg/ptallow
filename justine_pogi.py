@@ -9130,7 +9130,7 @@ def resolve_saved_auth(phone, all_acc, json_acc=None):
     return acc, token, suid, password, device_id
 
 
-def scan_merge_account(phone, all_acc, proxy, cfg, json_acc=None):
+def scan_merge_account(phone, all_acc, proxy, cfg, json_acc=None, max_attempts=4, balance_timeout=15, balance_retries=2, relogin_limit=4):
     """Same as refresh_one_account: backhall then password relogin. Keep session for merge."""
     acc, token, suid, password, device_id = resolve_saved_auth(phone, all_acc, json_acc)
     if not token and not password:
@@ -9140,7 +9140,7 @@ def scan_merge_account(phone, all_acc, proxy, cfg, json_acc=None):
     live_sess = (acc or {}).get("session")
     live_proxy = (acc or {}).get("proxy")
     live_ip = (acc or {}).get("ip") or ""
-    for attempt in range(1, 5):
+    for attempt in range(1, max(1, int(max_attempts)) + 1):
         if attempt == 1 and live_sess:
             session, use_proxy, ip = live_sess, live_proxy, live_ip
         elif attempt == 1:
@@ -9151,11 +9151,17 @@ def scan_merge_account(phone, all_acc, proxy, cfg, json_acc=None):
         kind = "fail"
         detail = "no token"
         if token:
-            pesos, kind, detail = _balance_via_token(session, token, suid, device_id)
-        if pesos is None and password:
+            pesos, kind, detail = _balance_via_token(
+                session, token, suid, device_id,
+                timeout=balance_timeout, max_retry=balance_retries,
+            )
+        if pesos is None and password and attempt <= max(0, int(relogin_limit)):
             session, token, suid = _relogin_account(session, phone, password, device_id, cfg)
             if token:
-                pesos, kind, detail = _balance_via_token(session, token, suid, device_id)
+                pesos, kind, detail = _balance_via_token(
+                    session, token, suid, device_id,
+                    timeout=balance_timeout, max_retry=balance_retries,
+                )
         if pesos is not None:
             try:
                 update_account_json(phone, token=token, balance=pesos, did=device_id, suid=suid)
@@ -9178,7 +9184,7 @@ def scan_merge_account(phone, all_acc, proxy, cfg, json_acc=None):
             print(f"  {C.R}{phone} token dead {last}{C.END}")
             add_to_retoken(phone)
             return None
-        print(f"  {C.Y}{phone} scan retry {attempt}/4 ({last}){C.END}")
+        print(f"  {C.Y}{phone} scan retry {attempt}/{max(1, int(max_attempts))} ({last}){C.END}")
         time.sleep(0.45)
     print(f"  {C.R}{phone} scan fail ({last}){C.END}")
     return None
@@ -9284,9 +9290,9 @@ def _coins_to_pesos(data):
         return 0.0
 
 
-def _balance_via_token(session, token, suid, device_id):
+def _balance_via_token(session, token, suid, device_id, timeout=15, max_retry=2):
     extra = {"dudd": device_id, "suid": suid or ""}
-    r = post_signed(session, "/api/v2/jili/backhall", {"token": token}, extra, max_retry=2)
+    r = post_signed(session, "/api/v2/jili/backhall", {"token": token}, extra, max_retry=max_retry, timeout=timeout)
     if r is None:
         return None, "net", "no response"
     try:
@@ -11381,8 +11387,19 @@ def run_baccarat_merge(cfg, phones=None, workers=None, max_diff=None, extra_acc=
     ip_lock = __import__("threading").Lock()
     json_acc = load_accounts_json()
     scan_n = min(12, max(4, len(phones)))
+    scan_waves = 2
+    scan_options = {}
+    if game_engine == "evo":
+        scan_waves = 1
+        scan_options = {
+            "max_attempts": 2,
+            "balance_timeout": 7,
+            "balance_retries": 1,
+            "relogin_limit": 1,
+        }
+        print(f"  {C.C}EVO fast scan: 1 wave, 2 attempts, 7s timeout, 1 relogin{C.END}")
     pending = list(phones)
-    for wave in range(2):
+    for wave in range(scan_waves):
         if not pending:
             break
         if wave:
@@ -11391,7 +11408,7 @@ def run_baccarat_merge(cfg, phones=None, workers=None, max_diff=None, extra_acc=
         still = []
         with ThreadPoolExecutor(max_workers=scan_n) as ex:
             futs = {
-                ex.submit(scan_merge_account, p, all_acc, proxy, cfg, json_acc): p
+                ex.submit(scan_merge_account, p, all_acc, proxy, cfg, json_acc, **scan_options): p
                 for p in pending
             }
             for fut in as_completed(futs):
@@ -19543,7 +19560,7 @@ def check_hwid():
         print(f"{C.R}Activation check failed: {e}{C.END}")
         return False
 
-VERSION = "1.0.16"
+VERSION = "1.0.17"
 VERSION_URL = "https://raw.githubusercontent.com/tektekthird-svg/ptallow/main/version.txt"
 UPDATE_URL = "https://raw.githubusercontent.com/tektekthird-svg/ptallow/main/justine_pogi.py"
 EVO_MODULE_URL = "https://raw.githubusercontent.com/tektekthird-svg/ptallow/main/evo_baccarat.py"
