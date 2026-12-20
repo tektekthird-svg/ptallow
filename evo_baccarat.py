@@ -9,7 +9,7 @@ import urllib.parse
 from urllib.parse import urlsplit
 
 TABLE_ID = "NoCommBac0000001"
-EVO_MODULE_VERSION = "1.0.16"
+EVO_MODULE_VERSION = "1.0.18"
 COMPANY_ID = "3"
 GAME_URL_PATH = "/api/v2/jili/login"
 BET_SENDER_NEEDLE = "constructor(t){this.props=t,this.bet=this.bet.bind(this)"
@@ -152,6 +152,8 @@ class EvoSeat:
         self.game_frame = None
         self.phase = ""
         self.game_id = ""
+        self.round_timestamp = 0
+        self.time_remaining = 0.0
         self.accepted = False
         self.accepted_once = False
         self.placed = False
@@ -287,13 +289,26 @@ class EvoSeat:
             self.last_messages = self.last_messages[-80:]
         return messages
 
-    def update_round(self, payload):
-        if not isinstance(payload, dict):
+    def update_round(self, payload, server_timestamp=0):
+        if not isinstance(payload, dict) or not any(
+            key in payload for key in ("gameId", "game_id", "betting", "phase", "dealing", "gameData", "result")
+        ):
             return
         self.game_id = str(payload.get("gameId") or payload.get("game_id") or self.game_id or "")
+        try:
+            self.round_timestamp = int(server_timestamp or 0)
+        except (TypeError, ValueError):
+            self.round_timestamp = 0
         betting = str(payload.get("betting") or payload.get("phase") or "")
         if betting:
             self.phase = betting
+        if betting.lower() == "betsopen":
+            try:
+                self.time_remaining = float(payload.get("timeRemaining") or 0)
+            except (TypeError, ValueError):
+                self.time_remaining = 0.0
+        else:
+            self.time_remaining = 0.0
         dealing = str(payload.get("dealing") or "")
         if dealing.lower() in ("finished", "cancelled"):
             self.resolved = True
@@ -328,16 +343,17 @@ class EvoSeat:
             return
         kind = str(message.get("type") or "")
         payload = message.get("payload") or {}
+        timestamp = message.get("timestamp") or 0
         if kind == "baccarat.tableState":
             current = payload.get("currentGame") or {}
-            self.update_round(current)
+            self.update_round(current, timestamp)
         elif kind in ("baccarat.newGame", "baccarat.gameState"):
             if kind == "baccarat.newGame" and self.game_id != str(payload.get("gameId") or self.game_id):
                 self.accepted = False
                 self.rejected = ""
                 self.resolved = False
                 self.winner = ""
-            self.update_round(payload)
+            self.update_round(payload, timestamp)
         elif kind == "baccarat.playerBettingState":
             state = payload.get("state") or {}
             self.process_bet_state(state)
@@ -351,7 +367,7 @@ class EvoSeat:
                 self.rejected = "EVO bet error %s" % str(error)[:480]
         elif kind == "baccarat.resolved":
             self.resolved = True
-            self.update_round(payload)
+            self.update_round(payload, timestamp)
             self.winner = find_winner(payload) or self.winner
 
     async def place_bet(self):
@@ -389,17 +405,47 @@ async def drain_all(seats):
             seat.error = str(exc)
 
 
+def select_fresh_betting_round(seats, minimum_remaining_ms=5000):
+    timestamped = [seat for seat in seats if seat.game_id and seat.round_timestamp > 0]
+    if not timestamped:
+        return ""
+    latest_timestamp = max(seat.round_timestamp for seat in timestamped)
+    latest = [seat for seat in timestamped if seat.round_timestamp == latest_timestamp]
+    if len({seat.game_id for seat in latest}) != 1:
+        return ""
+    if not all(
+        seat.phase.lower() == "betsopen" and seat.time_remaining >= minimum_remaining_ms
+        for seat in latest
+    ):
+        return ""
+    return latest[0].game_id
+
+
 async def wait_bets_open(seats, timeout=100):
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
         await drain_all(seats)
-        if all(seat.phase.lower() == "betsopen" and seat.game_id for seat in seats):
-            game_ids = {seat.game_id for seat in seats}
-            if len(game_ids) == 1:
-                return seats[0].game_id
+        game_id = select_fresh_betting_round(seats)
+        if game_id:
+            for seat in seats:
+                seat.game_id = game_id
+                seat.resolved = False
+                seat.winner = ""
+            print("  EVO synchronized on fresh game %s" % game_id, flush=True)
+            return game_id
+        if any(seat.error for seat in seats):
+            raise EvoError("EVO message stream error: %s" % "; ".join(
+                "%s=%s" % (seat.phone, seat.error) for seat in seats if seat.error
+            ))
         await asyncio.sleep(0.12)
-    states = ["%s=%s/%s" % (seat.phone, seat.phase or "none", seat.game_id or "none") for seat in seats]
-    raise EvoError("Timed out waiting for one common EVO betting round: %s" % ", ".join(states))
+    states = [
+        "%s=%s/%s ts=%s left=%s" % (
+            seat.phone, seat.phase or "none", seat.game_id or "none",
+            seat.round_timestamp, int(seat.time_remaining),
+        )
+        for seat in seats
+    ]
+    raise EvoError("Timed out waiting for a fresh common EVO betting round: %s" % ", ".join(states))
 
 
 async def wait_bet_confirmations(seats, timeout=65):
