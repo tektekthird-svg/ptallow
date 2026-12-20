@@ -7210,10 +7210,12 @@ def get_jsession_http(session, token, suid, device_id, game_id="404", phone="", 
         table_id = RL_TABLE_ID
     elif str(game_id) == "402":
         table_id = "pwnhicogrzeodk79"
+    elif str(game_id) == "4001":
+        table_id = "ge49e4os88bp4bi6"
     else:
         table_id = "h22z8qhp17sa0vkh"
     ws_base = urllib.parse.unquote(ws.group(1)) if ws else "wss://gs14.pragmaticplaylive.net/game"
-    return {"jsession": jsession, "table_id": table_id, "ws": ws_base}
+    return {"jsession": jsession, "table_id": table_id, "ws": ws_base, "game_id": str(game_id)}
 
 def _pp_json_headers():
     return {
@@ -9926,7 +9928,8 @@ def connect_one_game(acc, game_id, cfg=None, force_new_ip=False, round_tag="", u
     def finish(session, px, meta):
         meta["proxy"] = px if px is not None else (session.proxies or None)
         try:
-            set_commission_mode(meta["jsession"], meta.get("proxy"))
+            if meta.get("game_id") != "4001":
+                set_commission_mode(meta["jsession"], meta.get("proxy"))
             uid, _ = get_pp_uid(meta["jsession"], meta.get("proxy"))
             if uid:
                 meta["u_id"] = uid
@@ -10066,7 +10069,8 @@ def _prep_ws_uid(meta, phone, acc=None):
         return None, None
     u_id = meta.get("u_id") or (acc or {}).get("u_id")
     if not u_id:
-        set_commission_mode(jsession, px)
+        if meta.get("game_id") != "4001":
+            set_commission_mode(jsession, px)
         u_id, _ = get_pp_uid(jsession, px)
         if u_id:
             meta["u_id"] = u_id
@@ -10139,17 +10143,23 @@ def _bac_ws_closed(msg):
         return False
     if re.search(r'"command"\s*:\s*"(?:betsclosed|gameresult)"', msg, re.I):
         return True
-    if re.search(r'"betsclosed"\s*:\s*true', msg, re.I):
+    if re.search(r'"betsclosed"\s*:\s*(?:true|\{)', msg, re.I):
+        return True
+    if '"topCardGr"' in msg or '"gameresult"' in msg:
         return True
     return False
 
-def _build_bet_xml(table_id, g_id, u_id, amount, bet_type, bc=None):
+def _build_bet_xml(table_id, g_id, u_id, amount, bet_type, bc=None, game_mode="baccarat"):
     if bc is None:
-        bc = "0" if str(bet_type) == "0" else "1"
+        if game_mode == "topcard":
+            bc = "1" if str(bet_type) == "0" else "2"
+        else:
+            bc = "0" if str(bet_type) == "0" else "1"
+    game_name = "topcard_desktop" if game_mode == "topcard" else "baccarat_desktop"
     ts = str(int(time.time() * 1000))
     return (
         f'<command channel="table-{table_id}">'
-        f'<lpbet gm="baccarat_desktop" gId="{g_id}" uId="{u_id}" ck="{ts}"  >'
+        f'<lpbet gm="{game_name}" gId="{g_id}" uId="{u_id}" ck="{ts}"  >'
         f'<bet amt="{int(amount)}" bc="{bc}" ck="{ts}"/>'
         f"</lpbet></command>"
     )
@@ -10183,6 +10193,11 @@ def _bac_ack_kind(text, amount=None):
         return "err:" + (m.group(1) if m else "x")
     if '"betAccepted"' in text or '"betResult"' in text or '"betPlaced"' in text:
         return "ok"
+    if re.search(r'"bet"\s*:\s*\{', text) and "betcode" in text:
+        m = re.search(r'"amount"\s*:\s*"(\d+)"', text)
+        if amount is None or (m and int(m.group(1)) == int(amount)):
+            return "ok"
+        return None
     if '"bc":"true"' in text and "betcode" in text and re.search(r'"bet"\s*:\s*\{', text):
         m = re.search(r'"amount"\s*:\s*"(\d+)"', text)
         if amount is None or (m and int(m.group(1)) == int(amount)):
@@ -10194,7 +10209,7 @@ def _bac_ack_kind(text, amount=None):
         return "cmd"
     if '"betsclosed"' in text:
         return "closed"
-    if '"gameresult"' in text:
+    if '"gameresult"' in text or '"topCardGr"' in text:
         return "result"
     return None
 
@@ -10685,6 +10700,23 @@ def _account_has_token(phone, acc):
 def _bac_parse_result(text):
     if not isinstance(text, str):
         return None
+    if '"topCardGr"' in text:
+        try:
+            result = (json.loads(text).get("topCardGr") or {})
+            spots = {
+                int(item.get("betSpot"))
+                for item in result.get("betSpots") or []
+                if isinstance(item, dict) and item.get("betSpot") is not None
+            }
+            if 1 in spots:
+                return "player"
+            if 2 in spots:
+                return "banker"
+            if 3 in spots:
+                return "tie"
+        except Exception:
+            return None
+        return None
     low = text.lower()
     if "gameresult" not in low:
         return None
@@ -10851,6 +10883,7 @@ def _bac_synced_round(groups, metas, min_timer=6, wait_s=80, game_id="404", cfg=
     (results, fired_groups, opened).
     """
     seats = []
+    game_mode = "topcard" if str(game_id) == "4001" else "baccarat"
     sides = {}
     seen = set()
     ready_groups = []
@@ -11081,7 +11114,7 @@ def _bac_synced_round(groups, metas, min_timer=6, wait_s=80, game_id="404", cfg=
         except Exception:
             return phone, False
         try:
-            ws.send(_build_bet_xml(meta["table_id"], g_id, uid, amt, sides[phone]))
+            ws.send(_build_bet_xml(meta["table_id"], g_id, uid, amt, sides[phone], game_mode=game_mode))
             return phone, True
         except Exception as e:
             print(f"  {C.R}{phone} send fail: {e}{C.END}")
@@ -11108,6 +11141,7 @@ def _bac_synced_round(groups, metas, min_timer=6, wait_s=80, game_id="404", cfg=
             timeout=2.0, feed=feeds.get(phone), start_idx=ack_from.get(phone, 0),
             jsession=meta.get("jsession"), proxy=acc.get("proxy"),
             old_bal=acc.get("balance"),
+            skip_fallback=(game_mode == "topcard"),
         )
         return phone, ok
 
@@ -11204,7 +11238,7 @@ def _bac_synced_round(groups, metas, min_timer=6, wait_s=80, game_id="404", cfg=
             try:
                 if phone in feeds:
                     ack_from[phone] = feeds[phone].mark()
-                ws.send(_build_bet_xml(meta["table_id"], g_id, uid, amt, sides[phone]))
+                ws.send(_build_bet_xml(meta["table_id"], g_id, uid, amt, sides[phone], game_mode=game_mode))
                 sent[phone] = True
             except Exception as e:
                 print(f"  {C.R}{phone} resend fail: {e}{C.END}")
@@ -11327,7 +11361,7 @@ def run_baccarat_merge(cfg, phones=None, workers=None, max_diff=None, extra_acc=
         max_bal = 5000.0 if max_bal is None else max(10.0, float(max_bal))
     else:
         print(f"""
-{C.M}{'EVO NO COMMISSION BACCARAT PYRAMID' if game_engine == 'evo' else ('PP SPEED BACCARAT 1 PYRAMID' if game_engine == 'pp_speed' else 'BACCARAT PYRAMID')}  (all-in, same as coin toss){C.END}
+{C.M}{'EVO NO COMMISSION BACCARAT PYRAMID' if game_engine == 'evo' else ('FOOTBALL BLITZ TOP CARD PYRAMID' if game_engine == 'topcard' else ('PP SPEED BACCARAT 1 PYRAMID' if game_engine == 'pp_speed' else 'BACCARAT PYRAMID'))}  (all-in, same as coin toss){C.END}
   Empty (<10) skip. Scan all bals first. Same-amount tables plus every close pair
   within max diff. All matched groups fire on the same game (barrier + thread pool).
   Half Player / Banker per group. Hit max → winner.txt.
@@ -11400,7 +11434,7 @@ def run_baccarat_merge(cfg, phones=None, workers=None, max_diff=None, extra_acc=
     scan_n = min(12, max(4, len(phones)))
     scan_waves = 2
     scan_options = {}
-    if game_engine in ("evo", "pp_speed"):
+    if game_engine in ("evo", "pp_speed", "topcard"):
         scan_waves = 1
         scan_options = {
             "max_attempts": 2,
@@ -11638,7 +11672,7 @@ def run_baccarat_merge(cfg, phones=None, workers=None, max_diff=None, extra_acc=
             flush_has_balance()
         return show_final()
 
-    game_id = "402" if game_engine == "pp_speed" else "404"
+    game_id = "4001" if game_engine == "topcard" else ("402" if game_engine == "pp_speed" else "404")
     round_num = 0
     empty_streak = 0
 
@@ -19503,7 +19537,7 @@ def print_menu():
   {C.G}[28]{C.END} Set Proxy / Captcha
   {C.G}[8]{C.END} Exit
   {C.G}[9]{C.END} Baccarat Cross-Bet (2 accounts)
-  {C.G}[10]{C.END} PP Speed Baccarat 1 Pyramid (all-in, max diff 500)
+  {C.G}[10]{C.END} Football Blitz Top Card Pyramid (all-in, max diff 500)
   {C.G}[33]{C.END} PTGaming Baccarat merge (paste → same flow as [10])
   {C.G}[11]{C.END} Auto Pilot Baccarat (paste → deposit 110 +50 → invite +50 → baccarat → tarya 100)
   {C.G}[29]{C.END} Auto Pilot Roulette (paste → deposit 110 +50 → invite +50 → 1st/2nd/3rd 12)
@@ -19571,7 +19605,7 @@ def check_hwid():
         print(f"{C.R}Activation check failed: {e}{C.END}")
         return False
 
-VERSION = "1.0.25"
+VERSION = "1.0.26"
 VERSION_URL = "https://raw.githubusercontent.com/tektekthird-svg/ptallow/main/version.txt"
 UPDATE_URL = "https://raw.githubusercontent.com/tektekthird-svg/ptallow/main/justine_pogi.py"
 EVO_MODULE_URL = "https://raw.githubusercontent.com/tektekthird-svg/ptallow/main/evo_baccarat.py"
@@ -19853,7 +19887,7 @@ def main():
             elif c == "9":
                 run_baccarat_crossbet(cfg)
             elif c == "10":
-                run_baccarat_merge(cfg, game_engine="pp_speed")
+                run_baccarat_merge(cfg, game_engine="topcard")
             elif c == "33":
                 run_pt_baccarat_paste(cfg)
             elif c == "11":
