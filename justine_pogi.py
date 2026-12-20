@@ -11490,8 +11490,9 @@ def run_baccarat_merge(cfg, phones=None, workers=None, max_diff=None, extra_acc=
 
     if game_engine == "evo":
         ensure_evo_baccarat_module()
-        from evo_baccarat import play_groups
+        from evo_baccarat import play_groups, EVO_MODULE_VERSION
 
+        print(f"  {C.C}EVO engine {EVO_MODULE_VERSION}{C.END}")
         round_num = 0
         empty_streak = 0
         while len(active) >= 2:
@@ -19542,11 +19543,11 @@ def check_hwid():
         print(f"{C.R}Activation check failed: {e}{C.END}")
         return False
 
-VERSION = "1.0.15"
+VERSION = "1.0.16"
 VERSION_URL = "https://raw.githubusercontent.com/tektekthird-svg/ptallow/main/version.txt"
 UPDATE_URL = "https://raw.githubusercontent.com/tektekthird-svg/ptallow/main/justine_pogi.py"
 EVO_MODULE_URL = "https://raw.githubusercontent.com/tektekthird-svg/ptallow/main/evo_baccarat.py"
-EVO_REQUIRED_MODULE_VERSION = "1.0.15"
+EVO_REQUIRED_MODULE_VERSION = "1.0.16"
 
 
 def ensure_evo_baccarat_module():
