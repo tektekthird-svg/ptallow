@@ -11361,10 +11361,10 @@ def run_baccarat_merge(cfg, phones=None, workers=None, max_diff=None, extra_acc=
         max_bal = 5000.0 if max_bal is None else max(10.0, float(max_bal))
     else:
         print(f"""
-{C.M}{'EVO NO COMMISSION BACCARAT PYRAMID' if game_engine == 'evo' else ('FOOTBALL BLITZ TOP CARD PYRAMID' if game_engine == 'topcard' else ('PP SPEED BACCARAT 1 PYRAMID' if game_engine == 'pp_speed' else 'BACCARAT PYRAMID'))}  (all-in, same as coin toss){C.END}
-  Empty (<10) skip. Scan all bals first. Same-amount tables plus every close pair
+{C.M}{'KING MIDAS FAN TAN EXPERT PYRAMID' if game_engine == 'fantan' else ('EVO NO COMMISSION BACCARAT PYRAMID' if game_engine == 'evo' else ('FOOTBALL BLITZ TOP CARD PYRAMID' if game_engine == 'topcard' else ('PP SPEED BACCARAT 1 PYRAMID' if game_engine == 'pp_speed' else 'BACCARAT PYRAMID')))}  (all-in, same as coin toss){C.END}
+  {'Expert table only: minimum 150, half Odd / half Even.' if game_engine == 'fantan' else 'Empty (<10) skip.'} Scan all bals first. Same-amount tables plus every close pair
   within max diff. All matched groups fire on the same game (barrier + thread pool).
-  Half Player / Banker per group. Hit max → winner.txt.
+  {'Half Odd / Even per Expert group.' if game_engine == 'fantan' else 'Half Player / Banker per group.'} Hit max → winner.txt.
   Scan uses saved tokens. No CF.
   Live bals auto-write {HAS_BALANCE_FILE} after every round.
   {C.G}[2]{C.END} Paste phones
@@ -11434,7 +11434,7 @@ def run_baccarat_merge(cfg, phones=None, workers=None, max_diff=None, extra_acc=
     scan_n = min(12, max(4, len(phones)))
     scan_waves = 2
     scan_options = {}
-    if game_engine in ("evo", "pp_speed", "topcard"):
+    if game_engine in ("evo", "pp_speed", "topcard", "fantan"):
         scan_waves = 1
         scan_options = {
             "max_attempts": 2,
@@ -11471,7 +11471,7 @@ def run_baccarat_merge(cfg, phones=None, workers=None, max_diff=None, extra_acc=
                 if res["balance"] >= max_bal:
                     save_winner(res["phone"], res["balance"])
                     win_n += 1
-                elif res["balance"] >= 10:
+                elif res["balance"] >= (150 if game_engine == "fantan" else 10):
                     active.append(res)
                 else:
                     empty_n += 1
@@ -11550,15 +11550,23 @@ def run_baccarat_merge(cfg, phones=None, workers=None, max_diff=None, extra_acc=
         if go in ("n", "no"):
             return show_final()
 
-    if game_engine == "evo":
-        ensure_evo_baccarat_module()
-        from evo_baccarat import play_groups, EVO_MODULE_VERSION
+    if game_engine in ("evo", "fantan"):
+        engine_label = "Fan Tan" if game_engine == "fantan" else "EVO"
+        if game_engine == "fantan":
+            ensure_kingmidas_fantan_module()
+            from kingmidas_fantan import play_groups, FANTAN_MODULE_VERSION, close_sessions
+            engine_version = FANTAN_MODULE_VERSION
+        else:
+            ensure_evo_baccarat_module()
+            from evo_baccarat import play_groups, EVO_MODULE_VERSION
+            engine_version = EVO_MODULE_VERSION
 
-        print(f"  {C.C}EVO engine {EVO_MODULE_VERSION}{C.END}")
+        print(f"  {C.C}{engine_label} engine {engine_version}{C.END}")
         round_num = 0
         empty_streak = 0
         while len(active) >= 2:
-            active = [a for a in active if a["balance"] >= 10 and not a.get("pp_dead")]
+            min_balance = 150 if game_engine == "fantan" else 10
+            active = [a for a in active if a["balance"] >= min_balance and not a.get("pp_dead")]
             if len(active) < 2:
                 break
             round_num += 1
@@ -11568,7 +11576,7 @@ def run_baccarat_merge(cfg, phones=None, workers=None, max_diff=None, extra_acc=
 
             miss = [a for a in active if a.get("missed_fire")]
             for acc in miss:
-                print(f"  {C.Y}{acc['phone']} sit bal={acc['balance']:.2f} (missed last EVO bet){C.END}")
+                print(f"  {C.Y}{acc['phone']} sit bal={acc['balance']:.2f} (missed last {engine_label} bet){C.END}")
                 acc["missed_fire"] = False
             alive = [a for a in active if a not in miss]
             if len(alive) < 2:
@@ -11590,14 +11598,15 @@ def run_baccarat_merge(cfg, phones=None, workers=None, max_diff=None, extra_acc=
                     if acc["phone"] not in seen:
                         involved.append(acc)
                         seen.add(acc["phone"])
-            print(f"\n{C.M}=== EVO ROUND {round_num} | {len(involved)} seats | {len(bands)} bands | pool {len(active)} ==={C.END}")
+            print(f"\n{C.M}=== {engine_label.upper()} ROUND {round_num} | {len(involved)} seats | {len(bands)} bands | pool {len(active)} ==={C.END}")
             for group in bands:
                 amounts = [_bac_allin_amt(acc) for acc in group]
                 sides = _bac_group_sides(group) or {}
                 player_count = sum(1 for acc in group if sides.get(acc["phone"]) == "0")
+                side_names = ("Odd", "Even") if game_engine == "fantan" else ("Player", "Banker")
                 print(
                     f"  {C.G}all-in {min(amounts)}-{max(amounts)} | "
-                    f"Player {player_count} / Banker {len(group) - player_count}{C.END}"
+                    f"{side_names[0]} {player_count} / {side_names[1]} {len(group) - player_count}{C.END}"
                 )
 
             hold = set(acc["phone"] for acc in involved)
@@ -11606,22 +11615,32 @@ def run_baccarat_merge(cfg, phones=None, workers=None, max_diff=None, extra_acc=
                     _bac_free_ip(acc, used_ips)
 
             old_bals = {acc["phone"]: float(acc.get("balance") or 0) for acc in involved}
+            unresolved = []
             try:
-                bet_results, round_result = play_groups(bands, workers=workers)
+                if game_engine == "fantan":
+                    bet_results, round_result, unresolved = play_groups(bands, workers=workers)
+                else:
+                    bet_results, round_result = play_groups(bands, workers=workers)
             except Exception as exc:
-                print(f"  {C.R}EVO round error: {exc}{C.END}")
+                print(f"  {C.R}{engine_label} round error: {exc}{C.END}")
                 bet_results, round_result = {acc["phone"]: False for acc in involved}, ""
 
             if round_result:
-                print(f"  {C.C}EVO result: {round_result}{C.END}")
+                print(f"  {C.C}{engine_label} result: {round_result}{C.END}")
             confirmed = sum(1 for value in bet_results.values() if value)
-            print(f"  EVO accepted {confirmed}/{len(involved)}")
+            print(f"  {engine_label} accepted {confirmed}/{len(involved)}")
+            if unresolved and game_engine == "fantan":
+                for message in unresolved:
+                    print(f"  {C.Y}{message}{C.END}")
+                if any("Settlement not confirmed" in message for message in unresolved):
+                    print(f"  {C.R}Fan Tan stopped: accepted bet has unconfirmed settlement.{C.END}")
+                    break
             if confirmed == 0:
                 empty_streak += 1
                 for acc in involved:
                     acc["missed_fire"] = True
                 if empty_streak >= 5:
-                    print(f"  {C.Y}5 empty EVO rounds. Stop.{C.END}")
+                    print(f"  {C.Y}5 empty {engine_label} rounds. Stop.{C.END}")
                     break
                 time.sleep(2)
                 continue
@@ -11670,6 +11689,8 @@ def run_baccarat_merge(cfg, phones=None, workers=None, max_diff=None, extra_acc=
             active = still
             print(f"  {C.C}pool {len(active)}  winners {win_n}  empty {empty_n}{C.END}")
             flush_has_balance()
+        if game_engine == "fantan":
+            close_sessions()
         return show_final()
 
     game_id = "4001" if game_engine == "topcard" else ("402" if game_engine == "pp_speed" else "404")
@@ -19537,7 +19558,7 @@ def print_menu():
   {C.G}[28]{C.END} Set Proxy / Captcha
   {C.G}[8]{C.END} Exit
   {C.G}[9]{C.END} Baccarat Cross-Bet (2 accounts)
-  {C.G}[10]{C.END} Football Blitz Top Card Pyramid (all-in, max diff 500)
+  {C.G}[10]{C.END} King Midas Fan Tan Expert Pyramid (Odd/Even, all-in, min 150)
   {C.G}[33]{C.END} PTGaming Baccarat merge (paste → same flow as [10])
   {C.G}[11]{C.END} Auto Pilot Baccarat (paste → deposit 110 +50 → invite +50 → baccarat → tarya 100)
   {C.G}[29]{C.END} Auto Pilot Roulette (paste → deposit 110 +50 → invite +50 → 1st/2nd/3rd 12)
@@ -19605,11 +19626,37 @@ def check_hwid():
         print(f"{C.R}Activation check failed: {e}{C.END}")
         return False
 
-VERSION = "1.0.26"
+VERSION = "1.0.28"
 VERSION_URL = "https://raw.githubusercontent.com/tektekthird-svg/ptallow/main/version.txt"
 UPDATE_URL = "https://raw.githubusercontent.com/tektekthird-svg/ptallow/main/justine_pogi.py"
 EVO_MODULE_URL = "https://raw.githubusercontent.com/tektekthird-svg/ptallow/main/evo_baccarat.py"
 EVO_REQUIRED_MODULE_VERSION = "1.0.23"
+FANTAN_MODULE_URL = "https://raw.githubusercontent.com/tektekthird-svg/ptallow/main/kingmidas_fantan.py"
+FANTAN_REQUIRED_MODULE_VERSION = "1.0.28"
+
+
+def ensure_kingmidas_fantan_module():
+    module_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "kingmidas_fantan.py")
+    marker = ('FANTAN_MODULE_VERSION = "%s"' % FANTAN_REQUIRED_MODULE_VERSION).encode()
+    if os.path.isfile(module_path):
+        try:
+            with open(module_path, "rb") as handle:
+                if marker in handle.read():
+                    return module_path
+        except OSError:
+            pass
+    response = requests.get(FANTAN_MODULE_URL, timeout=60, headers={"Cache-Control": "no-cache"})
+    if response.status_code != 200:
+        raise RuntimeError("Fan Tan module download failed (HTTP %s)." % response.status_code)
+    data = response.content
+    if len(data) < 5000 or marker not in data or not data.lstrip().startswith(b"import"):
+        raise RuntimeError("Fan Tan module download was invalid or had the wrong version.")
+    temporary = module_path + ".new"
+    with open(temporary, "wb") as handle:
+        handle.write(data)
+    os.replace(temporary, module_path)
+    print(f"  {C.G}Updated kingmidas_fantan.py to {FANTAN_REQUIRED_MODULE_VERSION}{C.END}")
+    return module_path
 
 
 def ensure_evo_baccarat_module():
@@ -19887,7 +19934,7 @@ def main():
             elif c == "9":
                 run_baccarat_crossbet(cfg)
             elif c == "10":
-                run_baccarat_merge(cfg, game_engine="topcard")
+                run_baccarat_merge(cfg, game_engine="fantan")
             elif c == "33":
                 run_pt_baccarat_paste(cfg)
             elif c == "11":
