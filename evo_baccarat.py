@@ -13,7 +13,7 @@ import uuid
 from urllib.parse import urlsplit
 
 TABLE_ID = "NoCommBac0000001"
-EVO_MODULE_VERSION = "1.0.22"
+EVO_MODULE_VERSION = "1.0.23"
 RC4_SALT = "7a09a0c36bc69f74425f5b46fd40c5746c4e104a44196bd3d236314c0f823755"
 CLIENT_VERSION = "6.20261218.85803.68726-82ce51583d-r2"
 COMPANY_ID = "3"
@@ -709,6 +709,11 @@ def ensure_api_runtime():
         )
 
 
+def is_suspension_response(error):
+    text = str(error or "").lower()
+    return "102033" in text or "g.8" in text or "temporarily suspended" in text
+
+
 class ApiSeat(EvoSeat):
     def __init__(self, acc, side, amount, group_index=0):
         super().__init__(acc, side, amount, group_index=group_index)
@@ -798,19 +803,34 @@ class ApiSeat(EvoSeat):
         )
         self.last_ping = time.monotonic()
 
-    async def open(self, browser=None):
+    def _fresh_route(self, attempt):
         import testscript as ts
 
+        base_proxy = self.acc.get("proxy") or ts.get_proxy()
+        session, proxy, label = ts.open_rotate_session(
+            self.phone,
+            fallback=base_proxy,
+            n=attempt + random.randint(1, 1000),
+        )
+        old_session = self.acc.get("session")
+        self.acc["session"] = session
+        self.acc["proxy"] = proxy
+        self.acc["ip"] = label
+        if old_session is not None and old_session is not session:
+            try:
+                old_session.close()
+            except Exception:
+                pass
+
+    async def open(self, browser=None):
         del browser
         last_error = None
         for attempt in range(3):
-            if attempt:
-                base_proxy = self.acc.get("proxy") or ts.get_proxy()
-                label = "api%s%s%s" % (
-                    ts.phone_key(self.phone)[-6:], attempt, random.randint(1000, 9999)
-                )
-                self.acc["proxy"] = ts.sticky_proxy(base_proxy, label)
             try:
+                if attempt:
+                    if is_suspension_response(last_error):
+                        print("  %s suspension response; retrying with fresh PT session and IP" % self.phone, flush=True)
+                    self._fresh_route(attempt)
                 await asyncio.to_thread(self._open_sync)
                 return
             except Exception as exc:
