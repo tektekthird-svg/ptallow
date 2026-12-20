@@ -6768,10 +6768,10 @@ def check_chest_status(session, token, suid, device_id, activity_id, chest_level
         return None
     return _chest_is_claimed(chest)
 
-def fetch_cashback_list(session, token, suid, device_id):
+def fetch_cashback_list(session, token, suid, device_id, max_retry=3, timeout=15):
     """activity-cashback/fetch. [] = empty ok. None = net/token fail."""
     extra = {"dudd": device_id, "suid": suid}
-    r = post_signed(session, "/api/v2/activity-cashback/fetch", {"token": token}, extra)
+    r = post_signed(session, "/api/v2/activity-cashback/fetch", {"token": token}, extra, max_retry=max_retry, timeout=timeout)
     if r is None:
         return None
     try:
@@ -6848,9 +6848,9 @@ def _cashback_msg_already(code, msg):
     s = str(msg or "").lower()
     return any(k in s for k in ("already", "claimed", "received", "duplicate", "repeat"))
 
-def list_cashback_ids(session, token, suid, device_id):
+def list_cashback_ids(session, token, suid, device_id, max_retry=3, timeout=15):
     """Claimable cashback IDs (status 1)."""
-    items = fetch_cashback_list(session, token, suid, device_id)
+    items = fetch_cashback_list(session, token, suid, device_id, max_retry=max_retry, timeout=timeout)
     if items is None:
         return []
     ids = cashback_claimable_ids(items)
@@ -6913,7 +6913,7 @@ def claim_bet250_bonus(session, token, suid, device_id):
         return None, "wait"
     return claimed, "ok"
 
-def claim_cashback(session, token, suid, device_id, cashback_id=None, ids=None):
+def claim_cashback(session, token, suid, device_id, cashback_id=None, ids=None, max_retry=3, timeout=15):
     extra = {"dudd": device_id, "suid": suid}
     ids_to_try = []
     if ids:
@@ -6921,7 +6921,7 @@ def claim_cashback(session, token, suid, device_id, cashback_id=None, ids=None):
             if x and str(x) not in ids_to_try:
                 ids_to_try.append(str(x))
     else:
-        discovered = list_cashback_ids(session, token, suid, device_id)
+        discovered = list_cashback_ids(session, token, suid, device_id, max_retry=max_retry, timeout=timeout)
         for x in discovered:
             if x and str(x) not in ids_to_try:
                 ids_to_try.append(str(x))
@@ -6932,7 +6932,7 @@ def claim_cashback(session, token, suid, device_id, cashback_id=None, ids=None):
     saw_already = False
     for cid in ids_to_try:
         body = {"token": token, "activity_cashback_id": cid}
-        r = post_signed(session, "/api/v2/activity-cashback/receive", body, extra)
+        r = post_signed(session, "/api/v2/activity-cashback/receive", body, extra, max_retry=max_retry, timeout=timeout)
         if r is None:
             last_fail = ("no response", None)
             continue
@@ -6996,7 +6996,7 @@ def _balance_busy(code, msg):
     return "error.801" in s or "error.802" in s or "busy" in s or "try again" in s
 
 
-def get_balance(session, token, suid, device_id, phone=None, max_retry=3, purge_expired=True):
+def get_balance(session, token, suid, device_id, phone=None, max_retry=3, purge_expired=True, timeout=15, allow_cf_refresh=True):
     body = {"token": token}
     extra = {"dudd": device_id, "suid": suid or ""}
     tries = max(1, int(max_retry or 1))
@@ -7007,7 +7007,7 @@ def get_balance(session, token, suid, device_id, phone=None, max_retry=3, purge_
     for attempt in range(tries + 2):
         if attempt >= tries:
             break
-        r = post_signed(session, "/api/v2/jili/backhall", body, extra, max_retry=2 if attempt == 0 else 1)
+        r = post_signed(session, "/api/v2/jili/backhall", body, extra, max_retry=2 if attempt == 0 else 1, timeout=timeout)
         if r is None:
             time.sleep(0.5 + attempt * 0.3)
             continue
@@ -7017,7 +7017,7 @@ def get_balance(session, token, suid, device_id, phone=None, max_retry=3, purge_
             last_msg = str(e)
             time.sleep(0.4)
             continue
-        if data.get("code") == 104100 and not cf_refreshed:
+        if data.get("code") == 104100 and allow_cf_refresh and not cf_refreshed:
             cf_refreshed = True
             print(f"  {C.Y}CF 104100, requesting managed token before balance retry{C.END}")
             if _refresh_cf_headers(extra, body):
@@ -7775,19 +7775,28 @@ def check_one(phone, all_acc, proxy, cfg, retries=2, used_ips=None, ip_lock=None
     fill_pw = (fill_pw or "").strip() or DEFAULT_LOGIN_PW
     password = (password or "").strip() or fill_pw
     device_id = device_id or generate_device_id()
-    session, use_proxy, ip = open_unique_session(phone, proxy, used_ips, ip_lock)
+    session, use_proxy, ip = open_unique_session(
+        phone, proxy, used_ips, ip_lock,
+        ip_timeout=5, overall_timeout=max(15, int(retries or 2) * 15),
+    )
     print(f"  {phone} IP={ip}", flush=True)
 
     def run_claim_bal(tok, sid):
         if session is not None:
             session._last_token_dead = False
-        claimed = claim_cashback(session, tok, sid, device_id)
+        print(f"  {phone} checking cashback", flush=True)
+        claimed = claim_cashback(
+            session, tok, sid, device_id,
+            max_retry=1, timeout=8,
+        )
         if claimed is not None:
             print(f"  {C.G}{phone}: claim bonus {claimed}{C.END}")
         else:
             print(f"  {C.Y}{phone}: no bonus (see claim_cashback log above){C.END}")
+        print(f"  {phone} checking balance", flush=True)
         bal = get_balance(
             session, tok, sid, device_id, phone=phone, purge_expired=False,
+            max_retry=1, timeout=8, allow_cf_refresh=False,
         )
         dead = bool(getattr(session, "_last_token_dead", False))
         return claimed, bal, dead
@@ -19562,7 +19571,7 @@ def check_hwid():
         print(f"{C.R}Activation check failed: {e}{C.END}")
         return False
 
-VERSION = "1.0.24"
+VERSION = "1.0.25"
 VERSION_URL = "https://raw.githubusercontent.com/tektekthird-svg/ptallow/main/version.txt"
 UPDATE_URL = "https://raw.githubusercontent.com/tektekthird-svg/ptallow/main/justine_pogi.py"
 EVO_MODULE_URL = "https://raw.githubusercontent.com/tektekthird-svg/ptallow/main/evo_baccarat.py"
