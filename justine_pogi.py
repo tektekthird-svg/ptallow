@@ -7208,6 +7208,8 @@ def get_jsession_http(session, token, suid, device_id, game_id="404", phone="", 
         table_id = urllib.parse.unquote(table.group(1))
     elif str(game_id) == RL_GAME_ID:
         table_id = RL_TABLE_ID
+    elif str(game_id) == "402":
+        table_id = "pwnhicogrzeodk79"
     else:
         table_id = "h22z8qhp17sa0vkh"
     ws_base = urllib.parse.unquote(ws.group(1)) if ws else "wss://gs14.pragmaticplaylive.net/game"
@@ -11316,7 +11318,7 @@ def run_baccarat_merge(cfg, phones=None, workers=None, max_diff=None, extra_acc=
         max_bal = 5000.0 if max_bal is None else max(10.0, float(max_bal))
     else:
         print(f"""
-{C.M}{'EVO NO COMMISSION BACCARAT PYRAMID' if game_engine == 'evo' else 'BACCARAT PYRAMID'}  (all-in, same as coin toss){C.END}
+{C.M}{'EVO NO COMMISSION BACCARAT PYRAMID' if game_engine == 'evo' else ('PP SPEED BACCARAT 1 PYRAMID' if game_engine == 'pp_speed' else 'BACCARAT PYRAMID')}  (all-in, same as coin toss){C.END}
   Empty (<10) skip. Scan all bals first. Same-amount tables plus every close pair
   within max diff. All matched groups fire on the same game (barrier + thread pool).
   Half Player / Banker per group. Hit max → winner.txt.
@@ -11389,7 +11391,7 @@ def run_baccarat_merge(cfg, phones=None, workers=None, max_diff=None, extra_acc=
     scan_n = min(12, max(4, len(phones)))
     scan_waves = 2
     scan_options = {}
-    if game_engine == "evo":
+    if game_engine in ("evo", "pp_speed"):
         scan_waves = 1
         scan_options = {
             "max_attempts": 2,
@@ -11397,7 +11399,7 @@ def run_baccarat_merge(cfg, phones=None, workers=None, max_diff=None, extra_acc=
             "balance_retries": 1,
             "relogin_limit": 0,
         }
-        print(f"  {C.C}EVO fast scan: 1 wave, 2 attempts, 7s timeout, token only (no CF){C.END}")
+        print(f"  {C.C}Option 10 fast scan: 1 wave, 2 attempts, 7s timeout, token only (no CF){C.END}")
     pending = list(phones)
     for wave in range(scan_waves):
         if not pending:
@@ -11627,7 +11629,7 @@ def run_baccarat_merge(cfg, phones=None, workers=None, max_diff=None, extra_acc=
             flush_has_balance()
         return show_final()
 
-    game_id = "404"
+    game_id = "402" if game_engine == "pp_speed" else "404"
     round_num = 0
     empty_streak = 0
 
@@ -19492,7 +19494,7 @@ def print_menu():
   {C.G}[28]{C.END} Set Proxy / Captcha
   {C.G}[8]{C.END} Exit
   {C.G}[9]{C.END} Baccarat Cross-Bet (2 accounts)
-  {C.G}[10]{C.END} EVO No Commission Baccarat Pyramid (all-in, max diff 500)
+  {C.G}[10]{C.END} PP Speed Baccarat 1 Pyramid (all-in, max diff 500)
   {C.G}[33]{C.END} PTGaming Baccarat merge (paste → same flow as [10])
   {C.G}[11]{C.END} Auto Pilot Baccarat (paste → deposit 110 +50 → invite +50 → baccarat → tarya 100)
   {C.G}[29]{C.END} Auto Pilot Roulette (paste → deposit 110 +50 → invite +50 → 1st/2nd/3rd 12)
@@ -19560,7 +19562,7 @@ def check_hwid():
         print(f"{C.R}Activation check failed: {e}{C.END}")
         return False
 
-VERSION = "1.0.23"
+VERSION = "1.0.24"
 VERSION_URL = "https://raw.githubusercontent.com/tektekthird-svg/ptallow/main/version.txt"
 UPDATE_URL = "https://raw.githubusercontent.com/tektekthird-svg/ptallow/main/justine_pogi.py"
 EVO_MODULE_URL = "https://raw.githubusercontent.com/tektekthird-svg/ptallow/main/evo_baccarat.py"
@@ -19842,7 +19844,7 @@ def main():
             elif c == "9":
                 run_baccarat_crossbet(cfg)
             elif c == "10":
-                run_baccarat_merge(cfg, game_engine="evo")
+                run_baccarat_merge(cfg, game_engine="pp_speed")
             elif c == "33":
                 run_pt_baccarat_paste(cfg)
             elif c == "11":
