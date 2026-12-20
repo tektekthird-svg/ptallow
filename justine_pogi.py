@@ -9133,7 +9133,7 @@ def resolve_saved_auth(phone, all_acc, json_acc=None):
 def scan_merge_account(phone, all_acc, proxy, cfg, json_acc=None, max_attempts=4, balance_timeout=15, balance_retries=2, relogin_limit=4):
     """Same as refresh_one_account: backhall then password relogin. Keep session for merge."""
     acc, token, suid, password, device_id = resolve_saved_auth(phone, all_acc, json_acc)
-    if not token and not password:
+    if not token and (not password or int(relogin_limit) <= 0):
         print(f"  {C.Y}{phone} no saved token, skip{C.END}")
         return None
     last = "unread"
@@ -9180,7 +9180,7 @@ def scan_merge_account(phone, all_acc, proxy, cfg, json_acc=None, max_attempts=4
                 "ip": ip,
             }
         last = detail or kind
-        if kind == "dead" and not password:
+        if kind == "dead" and (not password or int(relogin_limit) <= 0):
             print(f"  {C.R}{phone} token dead {last}{C.END}")
             add_to_retoken(phone)
             return None
@@ -11395,9 +11395,9 @@ def run_baccarat_merge(cfg, phones=None, workers=None, max_diff=None, extra_acc=
             "max_attempts": 2,
             "balance_timeout": 7,
             "balance_retries": 1,
-            "relogin_limit": 1,
+            "relogin_limit": 0,
         }
-        print(f"  {C.C}EVO fast scan: 1 wave, 2 attempts, 7s timeout, 1 relogin{C.END}")
+        print(f"  {C.C}EVO fast scan: 1 wave, 2 attempts, 7s timeout, token only (no CF){C.END}")
     pending = list(phones)
     for wave in range(scan_waves):
         if not pending:
@@ -19560,7 +19560,7 @@ def check_hwid():
         print(f"{C.R}Activation check failed: {e}{C.END}")
         return False
 
-VERSION = "1.0.18"
+VERSION = "1.0.19"
 VERSION_URL = "https://raw.githubusercontent.com/tektekthird-svg/ptallow/main/version.txt"
 UPDATE_URL = "https://raw.githubusercontent.com/tektekthird-svg/ptallow/main/justine_pogi.py"
 EVO_MODULE_URL = "https://raw.githubusercontent.com/tektekthird-svg/ptallow/main/evo_baccarat.py"
