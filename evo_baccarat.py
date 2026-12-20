@@ -9,7 +9,7 @@ import urllib.parse
 from urllib.parse import urlsplit
 
 TABLE_ID = "NoCommBac0000001"
-EVO_MODULE_VERSION = "1.0.15"
+EVO_MODULE_VERSION = "1.0.16"
 COMPANY_ID = "3"
 GAME_URL_PATH = "/api/v2/jili/login"
 BET_SENDER_NEEDLE = "constructor(t){this.props=t,this.bet=this.bet.bind(this)"
@@ -153,6 +153,9 @@ class EvoSeat:
         self.phase = ""
         self.game_id = ""
         self.accepted = False
+        self.accepted_once = False
+        self.placed = False
+        self.placed_once = False
         self.rejected = ""
         self.resolved = False
         self.winner = ""
@@ -305,8 +308,17 @@ class EvoSeat:
         status = str(state.get("status") or "").lower()
         accepted_bets = state.get("acceptedBets") or {}
         rejected_bets = state.get("rejectedBets") or {}
+        current_chips = state.get("currentChips") or {}
+        try:
+            total_amount = float(state.get("totalAmount") or 0)
+        except (TypeError, ValueError):
+            total_amount = 0.0
+        if current_chips or total_amount > 0:
+            self.placed = True
+            self.placed_once = True
         if status == "accepted" or accepted_bets:
             self.accepted = True
+            self.accepted_once = True
             self.rejected = ""
         if status in ("rejected", "cancelled") or rejected_bets:
             self.rejected = json.dumps(rejected_bets or state, ensure_ascii=False)[:500]
@@ -390,7 +402,7 @@ async def wait_bets_open(seats, timeout=100):
     raise EvoError("Timed out waiting for one common EVO betting round: %s" % ", ".join(states))
 
 
-async def wait_bet_confirmations(seats, timeout=12):
+async def wait_bet_confirmations(seats, timeout=65):
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
         await drain_all(seats)
@@ -519,16 +531,26 @@ async def play_groups_async(bands, workers=1):
             await wait_bets_open(seats)
             await asyncio.gather(*[seat.place_bet() for seat in seats])
             await wait_bet_confirmations(seats)
-            confirmations = {seat.phone: False for seat in excluded}
-            confirmations.update({
-                seat.phone: bool(seat.accepted and not seat.rejected) for seat in seats
-            })
-            if not any(confirmations.values()):
+            registered = [seat for seat in seats if seat.placed_once]
+            print("  EVO chips registered %d/%d | accepted so far %d" % (
+                len(registered), len(seats), sum(1 for seat in seats if seat.accepted_once),
+            ), flush=True)
+            if not registered and not any(seat.accepted_once for seat in seats):
                 for seat in seats:
                     if seat.rejected:
                         print("  %s EVO bet rejected: %s" % (seat.phone, seat.rejected), flush=True)
+                    else:
+                        print("  %s EVO no chip registration response" % seat.phone, flush=True)
                 return {seat.phone: False for seat in all_seats}, ""
             winner = await wait_resolution(seats)
+            await drain_all(seats)
+            confirmations = {seat.phone: False for seat in excluded}
+            confirmations.update({
+                seat.phone: bool(seat.accepted_once and not seat.rejected) for seat in seats
+            })
+            for seat in seats:
+                if seat.rejected:
+                    print("  %s EVO bet rejected: %s" % (seat.phone, seat.rejected), flush=True)
             await settle_hall_balances(seats, winner)
             return confirmations, winner
         except EvoError as exc:
