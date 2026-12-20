@@ -9,6 +9,7 @@ import urllib.parse
 from urllib.parse import urlsplit
 
 TABLE_ID = "NoCommBac0000001"
+EVO_MODULE_VERSION = "1.0.14"
 COMPANY_ID = "3"
 GAME_URL_PATH = "/api/v2/jili/login"
 BET_SENDER_NEEDLE = "constructor(t){this.props=t,this.bet=this.bet.bind(this)"
@@ -105,6 +106,15 @@ def browser_proxy(acc):
     return result
 
 
+def entry_rejection(body):
+    lowered = str(body or "").lower()
+    if "access denied" in lowered or "don't have permission" in lowered:
+        return "EVO entry access denied on this proxy route."
+    if "authentication failed" in lowered or "session may be expired" in lowered:
+        return "EVO entry session was rejected."
+    return ""
+
+
 def normalize_winner(value):
     text = str(value or "").strip().lower()
     if text in ("player", "playerwin", "playerwins", "p", "blue"):
@@ -131,11 +141,12 @@ def find_winner(value):
 
 
 class EvoSeat:
-    def __init__(self, acc, side, amount):
+    def __init__(self, acc, side, amount, group_index=0):
         self.acc = acc
         self.phone = acc["phone"]
         self.side = side
         self.amount = int(amount)
+        self.group_index = int(group_index)
         self.context = None
         self.page = None
         self.game_frame = None
@@ -201,9 +212,21 @@ class EvoSeat:
         self.page = await self.context.new_page()
         await self.page.goto(game_url, wait_until="domcontentloaded", timeout=90000)
         deadline = time.monotonic() + 90
+        state_poll = 0
         while time.monotonic() < deadline:
+            state_poll += 1
             if self.error:
                 raise EvoError(self.error)
+            if state_poll == 1 or state_poll % 8 == 0:
+                try:
+                    body = await self.page.locator("body").inner_text(timeout=2000)
+                    rejection = entry_rejection(body)
+                    if rejection:
+                        raise EvoError(rejection)
+                except EvoError:
+                    raise
+                except Exception:
+                    pass
             for frame in self.page.frames:
                 try:
                     if await frame.evaluate("!!window.__evoBetSender"):
@@ -399,20 +422,43 @@ async def settle_hall_balances(seats, winner, timeout=35):
             seat.acc["balance"] = float(balance)
 
 
+def balanced_open_seats(seats, opened):
+    healthy = {seat for seat, ok in zip(seats, opened) if ok and not seat.error}
+    selected = []
+    excluded = []
+    group_ids = sorted({seat.group_index for seat in seats})
+    for group_id in group_ids:
+        group = [seat for seat in seats if seat.group_index == group_id]
+        players = sorted(
+            [seat for seat in group if seat in healthy and seat.side == "Player"],
+            key=lambda seat: seat.phone,
+        )
+        bankers = sorted(
+            [seat for seat in group if seat in healthy and seat.side == "Banker"],
+            key=lambda seat: seat.phone,
+        )
+        pair_count = min(len(players), len(bankers))
+        keep = set(players[:pair_count] + bankers[:pair_count])
+        selected.extend(seat for seat in group if seat in keep)
+        excluded.extend(seat for seat in group if seat not in keep)
+    return selected, excluded
+
+
 async def play_groups_async(bands, workers=1):
     from playwright.async_api import async_playwright
 
     import testscript as ts
 
     seats = []
-    for group in bands:
+    for group_index, group in enumerate(bands):
         sides = ts._bac_group_sides(group) or {}
         for acc in group:
             side_code = sides.get(acc["phone"])
             side = "Player" if side_code == "0" else "Banker"
-            seats.append(EvoSeat(acc, side, ts._bac_allin_amt(acc)))
+            seats.append(EvoSeat(acc, side, ts._bac_allin_amt(acc), group_index=group_index))
     if not seats:
         return {}, ""
+    all_seats = list(seats)
 
     playwright = await async_playwright().start()
     browser = None
@@ -439,31 +485,41 @@ async def play_groups_async(bands, workers=1):
                     return False
 
         opened = await asyncio.gather(*[open_limited(seat) for seat in seats])
-        if not all(opened):
-            for seat in seats:
-                if seat.error:
-                    print("  %s EVO connect: %s" % (seat.phone, seat.error), flush=True)
-            return {seat.phone: False for seat in seats}, ""
+        for seat in seats:
+            if seat.error:
+                print("  %s EVO connect: %s" % (seat.phone, seat.error), flush=True)
+        seats, excluded = balanced_open_seats(seats, opened)
+        if excluded:
+            print(
+                "  EVO sit out %d unpaired/unavailable seat(s): %s" % (
+                    len(excluded), ", ".join(seat.phone for seat in excluded),
+                ),
+                flush=True,
+            )
+        if not seats:
+            return {seat.phone: False for seat in all_seats}, ""
+        print("  EVO firing balanced subset %d/%d seats" % (len(seats), len(all_seats)), flush=True)
         try:
             await wait_bets_open(seats)
             await asyncio.gather(*[seat.place_bet() for seat in seats])
             await wait_bet_confirmations(seats)
-            confirmations = {
+            confirmations = {seat.phone: False for seat in excluded}
+            confirmations.update({
                 seat.phone: bool(seat.accepted and not seat.rejected) for seat in seats
-            }
+            })
             if not any(confirmations.values()):
                 for seat in seats:
                     if seat.rejected:
                         print("  %s EVO bet rejected: %s" % (seat.phone, seat.rejected), flush=True)
-                return {seat.phone: False for seat in seats}, ""
+                return {seat.phone: False for seat in all_seats}, ""
             winner = await wait_resolution(seats)
             await settle_hall_balances(seats, winner)
             return confirmations, winner
         except EvoError as exc:
             print("  EVO round stopped: %s" % exc, flush=True)
-            return {seat.phone: False for seat in seats}, ""
+            return {seat.phone: False for seat in all_seats}, ""
     finally:
-        await asyncio.gather(*[seat.close() for seat in seats], return_exceptions=True)
+        await asyncio.gather(*[seat.close() for seat in all_seats], return_exceptions=True)
         if browser is not None:
             try:
                 await browser.close()
