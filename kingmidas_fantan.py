@@ -9,7 +9,7 @@ from datetime import datetime, timezone
 
 import requests
 
-FANTAN_MODULE_VERSION = "1.0.28"
+FANTAN_MODULE_VERSION = "1.0.29"
 GAME_ID = "fan-tan-3"
 PT_GAME_ID = "Fan_Tan_Classic"
 COMPANY_ID = "20"
@@ -220,6 +220,8 @@ class SeatSocket:
         self.player_ready = False
         self.room_ready = False
         self.last_message = 0.0
+        self.next_ping = 0.0
+        self.ping_interval = 25.0
         self.round_id = ""
         self.state = ""
         self.close_at = 0.0
@@ -234,11 +236,16 @@ class SeatSocket:
     def _handle(self, message):
         ts = _ts()
         if message.startswith("0{"):
+            handshake = json.loads(message[1:])
+            self.ping_interval = float(handshake["pingInterval"]) / 1000.0
+            self.next_ping = time.monotonic() + self.ping_interval
             self.seat["ws"].send("40/player,")
             self.seat["ws"].send("40/room,")
             return
         if message == "2":
             self.seat["ws"].send("3")
+            return
+        if message == "3":
             return
         if message.startswith("40/player"):
             self.seat["ws"].send("42/player," + json.dumps(
@@ -291,12 +298,15 @@ class SeatSocket:
             try:
                 raw = self.proxy.get("https") or self.proxy.get("http") if self.proxy else None
                 self.seat["ws"] = _ts()._ct_ws_open(raw)
+                self.next_ping = 0.0
                 while not self.stop.is_set():
                     message = self.seat["ws"].recv()
-                    if not message:
-                        continue
-                    self.last_message = time.time()
-                    self._handle(message)
+                    if message:
+                        self.last_message = time.time()
+                        self._handle(message)
+                    if self.next_ping and time.monotonic() >= self.next_ping:
+                        self.seat["ws"].send("2")
+                        self.next_ping = time.monotonic() + self.ping_interval
             except Exception:
                 if self.stop.is_set():
                     break
@@ -377,7 +387,7 @@ def seat_for(acc):
         cached["balance"] = float(acc.get("balance") or 0)
         return cached
     seat = open_seat(acc)
-    seat["socket"] = SeatSocket(seat, acc.get("proxy") or {})
+    seat["socket"] = SeatSocket(seat, {})
     with _SEAT_CACHE_LOCK:
         _SEAT_CACHE[phone] = seat
     return seat
@@ -405,8 +415,34 @@ def _paired_seats(seats, groups):
     return output
 
 
-def _settle(paired, results, rid, watcher):
-    outcome = watcher.wait_result(rid)
+def wait_shared_open(paired, used_rounds, timeout=40):
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        for seat, _side in paired:
+            socket = seat["socket"]
+            with socket.condition:
+                rid = socket.round_id
+                state = socket.state
+            if socket.live() and state == "betting" and rid and rid not in used_rounds:
+                return socket, rid
+        time.sleep(0.05)
+    return None, ""
+
+
+def wait_shared_result(paired, rid, timeout=25):
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        for seat, _side in paired:
+            socket = seat["socket"]
+            with socket.condition:
+                if socket.round_id == rid and socket.result:
+                    return socket.result
+        time.sleep(0.05)
+    return None
+
+
+def _settle(paired, results, rid):
+    outcome = wait_shared_result(paired, rid)
     if not outcome:
         return ["Settlement not confirmed: no roundCloseBet result for " + rid], ""
     multipliers = outcome.get("betOptionsResult") or {}
@@ -475,24 +511,18 @@ def play_groups(groups, workers=8):
         if not paired:
             return {phone: False for phone in accounts}, "", errors + ["No complete Expert pair"]
         results = {phone: False for phone in accounts}
-        watcher = next((seat["socket"] for seat, _side in paired if seat["socket"].wait_ready()), None)
-        if watcher is None:
-            return results, "", errors + ["Expert sockets did not become ready"]
-        rid = watcher.wait_open(set(), timeout=40)
+        watcher, rid = wait_shared_open(paired, set(), timeout=40)
         if not rid:
             return results, "", errors + ["No fresh Expert betting round"]
         left = watcher.seconds_left()
         if left < 6:
-            used = {rid}
-            rid = watcher.wait_open(used, timeout=40)
+            watcher, rid = wait_shared_open(paired, {rid}, timeout=40)
             if not rid:
                 return results, "", errors + ["Expert round closed before betting"]
             left = watcher.seconds_left()
         print("  Fan Tan Expert %s | round %s | %.1fs left" % (
             watcher.seat["room_name"], rid, left,
         ), flush=True)
-        if any(not seat["socket"].live() for seat, _side in paired):
-            return results, "", errors + ["A paired seat lost its socket; no bets sent"]
         barrier = threading.Barrier(len(paired))
         def fire(item):
             seat, side = item
@@ -526,7 +556,7 @@ def play_groups(groups, workers=8):
                 if seat["socket"].balance < seat["balance"]:
                     break
                 time.sleep(0.05)
-        pending, result_name = _settle(paired, results, rid, watcher)
+        pending, result_name = _settle(paired, results, rid)
         unresolved = pending
         print("  Fan Tan result: %s" % (result_name or "unavailable"), flush=True)
         return results, result_name, errors + unresolved
