@@ -3,13 +3,12 @@ import json
 import threading
 import time
 import urllib.parse
-from collections import Counter
 from concurrent.futures import ThreadPoolExecutor, as_completed
-from datetime import datetime, timezone
+from datetime import datetime
 
 import requests
 
-FANTAN_MODULE_VERSION = "1.0.29"
+FANTAN_MODULE_VERSION = "1.0.30"
 GAME_ID = "fan-tan-3"
 PT_GAME_ID = "Fan_Tan_Classic"
 COMPANY_ID = "20"
@@ -35,6 +34,12 @@ class FanTanError(Exception):
     pass
 
 
+class FanTanTransportError(FanTanError):
+    def __init__(self, message, cause):
+        super().__init__(message)
+        self.cause = cause
+
+
 def _ts():
     import testscript as ts
     return ts
@@ -52,8 +57,13 @@ def _headers(token="undefined"):
     }
 
 
-def _network_error(exc):
-    return isinstance(exc, requests.RequestException)
+def proxy_request_not_sent(error):
+    if not isinstance(error, requests.exceptions.ProxyError):
+        return False
+    message = str(error).lower()
+    return "unable to connect to proxy" in message and any(marker in message for marker in (
+        "tunnel connection failed", "failed to establish a new connection", "connection refused",
+    ))
 
 
 def _game_session(acc, direct=False):
@@ -73,14 +83,14 @@ def _game_session(acc, direct=False):
     return session
 
 
-def api(acc, method, path, token, body=None, timeout=12, signature=None):
+def api(acc, method, path, token, body=None, timeout=12, signature=None, allow_direct=True):
     headers = _headers(token)
     if signature:
         headers["payload-signature"] = signature
     data = None if body is None else json.dumps(body, separators=(",", ":"))
     error = None
     for direct in (False, True):
-        if direct and path == "/bets/batch_create":
+        if direct and (path == "/bets/batch_create" or not allow_direct):
             break
         session = acc.get("_fantan_direct_session") if direct else acc.get("_fantan_game_session")
         if session is None:
@@ -110,7 +120,7 @@ def api(acc, method, path, token, body=None, timeout=12, signature=None):
             error = exc
             if direct:
                 break
-    raise FanTanError("Fan Tan transport failed: %s" % error)
+    raise FanTanTransportError("Fan Tan transport failed: %s" % error, error)
 
 
 def launch_params(acc):
@@ -370,13 +380,102 @@ def bet_signature(token, compact_bets):
 def place_bet(seat, side, amount):
     body, compact = bet_payload(side, amount)
     signature = bet_signature(seat["token"], compact)
-    response = api(seat["acc"], "POST", "/bets/batch_create", seat["token"],
-                   body, timeout=5, signature=signature)
+    acc = seat["acc"]
+    for attempt in range(3):
+        try:
+            response = api(acc, "POST", "/bets/batch_create", seat["token"],
+                           body, timeout=5, signature=signature)
+            break
+        except FanTanTransportError as exc:
+            if attempt == 2 or not proxy_request_not_sent(exc.cause):
+                raise
+            print("  %s Fan Tan bet proxy offline before send; fresh route %s/3" % (
+                acc["phone"], attempt + 2,
+            ), flush=True)
+            _ts().rotate_account_ip(acc, tag="ftbet%s" % (attempt + 1), verify=False)
+            acc.pop("_fantan_game_session", None)
+            acc.pop("_fantan_direct_session", None)
     bet_id = str((response.get("bet") or {}).get("id") or "")
     batch_id = str((response.get("betBatch") or {}).get("id") or "")
     if not bet_id or not batch_id or bet_id != batch_id:
         raise FanTanError("Bet response has no matching bet/batch IDs")
     return batch_id
+
+
+def preflight_seat(seat):
+    acc = seat["acc"]
+    amount = int(float(acc.get("balance") or 0))
+    cap = float(acc.get("fantan_max_stake") or 0)
+    if amount < EXPERT_MIN_BET or amount > cap:
+        return "invalid all-in amount %s (Expert %s-%s)" % (amount, int(EXPERT_MIN_BET), int(cap))
+    for attempt in range(3):
+        try:
+            api(acc, "GET", "/lobbies", seat["token"], timeout=5, allow_direct=False)
+            return ""
+        except FanTanTransportError as exc:
+            if attempt == 2 or not proxy_request_not_sent(exc.cause):
+                return str(exc)
+            _ts().rotate_account_ip(acc, tag="ftpreflight%s" % (attempt + 1), verify=False)
+            acc.pop("_fantan_game_session", None)
+            acc.pop("_fantan_direct_session", None)
+        except FanTanError as exc:
+            return str(exc)
+    return "preflight failed"
+
+
+def cancel_all_bets(seat):
+    try:
+        response = api(seat["acc"], "DELETE", "/bets/cancel", seat["token"], timeout=5)
+    except FanTanError as exc:
+        if "is_not_betted" in str(exc):
+            return set()
+        raise
+    batches = response.get("betBatches")
+    if not isinstance(batches, list):
+        raise FanTanError("Cancel response has no betBatches list")
+    return {str(row.get("id")) for row in batches if isinstance(row, dict) and row.get("id")}
+
+
+def rollback_pairs(paired, results, accepted_ids):
+    print("  Fan Tan pair failure: cancelling every partner bet", flush=True)
+    def cancel(item):
+        seat, _side = item
+        phone = seat["acc"]["phone"]
+        try:
+            cancelled = cancel_all_bets(seat)
+            expected = accepted_ids.get(phone)
+            if expected and expected not in cancelled:
+                return phone, "accepted bet %s was not cancel-confirmed" % expected
+            return phone, ""
+        except Exception as exc:
+            return phone, str(exc)
+    with ThreadPoolExecutor(max_workers=len(paired)) as pool:
+        cancelled = list(pool.map(cancel, paired))
+    failures = ["%s: %s" % (phone, error) for phone, error in cancelled if error]
+    if failures:
+        return ["Settlement not confirmed: pair rollback failed: " + "; ".join(failures)]
+    deadline = time.monotonic() + 12
+    while time.monotonic() < deadline:
+        waiting = []
+        for seat, _side in paired:
+            if abs(seat["socket"].balance - seat["balance"]) > 0.02:
+                waiting.append(seat)
+        if not waiting:
+            for seat, _side in paired:
+                phone = seat["acc"]["phone"]
+                results[phone] = False
+                seat["acc"]["balance"] = seat["balance"]
+            return ["Pair cancelled and refunded: no unmatched bets"]
+        for seat in waiting:
+            try:
+                api(seat["acc"], "POST", "/players/sync_balance", seat["token"], timeout=5)
+            except FanTanError:
+                pass
+        time.sleep(0.5)
+    return ["Settlement not confirmed: refunds missing for " + ", ".join(
+        seat["acc"]["phone"] for seat, _side in paired
+        if abs(seat["socket"].balance - seat["balance"]) > 0.02
+    )]
 
 
 def seat_for(acc):
@@ -398,12 +497,10 @@ def _paired_seats(seats, groups):
     output = []
     for group in groups:
         candidates = [by_phone[a["phone"]] for a in group if a["phone"] in by_phone]
-        if len(candidates) < 2:
-            continue
-        common_room, count = Counter(s["room_id"] for s in candidates).most_common(1)[0]
-        candidates = [s for s in candidates if s["room_id"] == common_room]
-        if count < 2:
-            continue
+        if len(candidates) != len(group) or len(candidates) < 2:
+            return []
+        if len({s["room_id"] for s in candidates}) != 1:
+            return []
         sides = _ts()._bac_group_sides(group) or {}
         odd = sorted([s for s in candidates if sides.get(s["acc"]["phone"]) == "0"],
                      key=lambda s: s["acc"]["phone"])
@@ -506,11 +603,21 @@ def play_groups(groups, workers=8):
                 print("  %s Fan Tan connect: %s" % (phone, exc), flush=True)
     if not seats:
         return {phone: False for phone in accounts}, "", errors
+    if errors:
+        return {phone: False for phone in accounts}, "", errors + [
+            "No bets sent; at least one account failed to open"
+        ]
     try:
         paired = _paired_seats(seats, groups)
         if not paired:
             return {phone: False for phone in accounts}, "", errors + ["No complete Expert pair"]
         results = {phone: False for phone in accounts}
+        with ThreadPoolExecutor(max_workers=len(paired)) as pool:
+            preflight = list(pool.map(preflight_seat, [seat for seat, _side in paired]))
+        preflight_errors = ["%s: %s" % (seat["acc"]["phone"], error)
+                            for (seat, _side), error in zip(paired, preflight) if error]
+        if preflight_errors:
+            return results, "", errors + ["No bets sent; pair preflight failed: " + "; ".join(preflight_errors)]
         watcher, rid = wait_shared_open(paired, set(), timeout=40)
         if not rid:
             return results, "", errors + ["No fresh Expert betting round"]
@@ -544,11 +651,13 @@ def play_groups(groups, workers=8):
             fired = list(pool.map(fire, paired))
         for phone, ok, message in fired:
             results[phone] = ok
-            if not ok and "Fan Tan transport failed" in message:
-                errors.append("Settlement not confirmed: %s bet transport unknown" % phone)
             print("  %s Fan Tan %s: %s" % (
                 phone, "accepted" if ok else "not accepted", message,
             ), flush=True)
+        accepted_ids = {phone: message for phone, ok, message in fired if ok}
+        if len(accepted_ids) != len(fired):
+            rollback_errors = rollback_pairs(paired, results, accepted_ids)
+            return results, "", errors + rollback_errors
         accepted_seats = [seat for seat, _side in paired if results[seat["acc"]["phone"]]]
         for seat in accepted_seats:
             deadline = time.monotonic() + 3
