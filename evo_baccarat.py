@@ -1,0 +1,477 @@
+import asyncio
+import json
+import os
+import random
+import subprocess
+import sys
+import time
+import urllib.parse
+from urllib.parse import urlsplit
+
+TABLE_ID = "NoCommBac0000001"
+COMPANY_ID = "3"
+GAME_URL_PATH = "/api/v2/jili/login"
+BET_SENDER_NEEDLE = "constructor(t){this.props=t,this.bet=this.bet.bind(this)"
+BET_SENDER_REPLACEMENT = (
+    "constructor(t){window.__evoBetSender=this;this.props=t,this.bet=this.bet.bind(this)"
+)
+_runtime_ready = False
+
+
+def ensure_evo_runtime():
+    global _runtime_ready
+    if _runtime_ready:
+        return
+    try:
+        import playwright  # noqa: F401
+    except ImportError:
+        subprocess.check_call([sys.executable, "-m", "pip", "install", "playwright"], timeout=240)
+    from playwright.sync_api import sync_playwright
+
+    with sync_playwright() as playwright:
+        executable = playwright.chromium.executable_path
+    if not os.path.isfile(executable):
+        subprocess.check_call(
+            [sys.executable, "-m", "playwright", "install", "chromium"],
+            timeout=600,
+        )
+    _runtime_ready = True
+
+
+class EvoError(Exception):
+    pass
+
+
+def instrument_baccarat_bundle(source):
+    if source.count(BET_SENDER_NEEDLE) != 1:
+        raise EvoError("EVO baccarat bundle changed; native bet sender was not found.")
+    return source.replace(BET_SENDER_NEEDLE, BET_SENDER_REPLACEMENT, 1)
+
+
+def launch_game_url(acc):
+    import testscript as ts
+
+    token = acc.get("token") or ""
+    if not token:
+        raise EvoError("No saved PT token.")
+    response = ts.post_signed(
+        acc.get("session"),
+        GAME_URL_PATH,
+        {"token": token, "third_game_id": TABLE_ID, "company_id": COMPANY_ID},
+        {
+            "dudd": acc.get("device_id") or "",
+            "suid": acc.get("suid") or "",
+            "CaType": "Evolution",
+            "token": token,
+        },
+        max_retry=2,
+        timeout=30,
+    )
+    try:
+        payload = response.json() if response is not None else {}
+    except ValueError as exc:
+        raise EvoError("EVO launch returned non-JSON data.") from exc
+    if not isinstance(payload, dict) or payload.get("code") not in (0, "0", 200, "200"):
+        raise EvoError("EVO launch failed: code=%s msg=%s" % (
+            payload.get("code"), payload.get("msg") or payload.get("message") or "",
+        ))
+    game_url = payload.get("game_url") or ""
+    if not game_url:
+        raise EvoError("EVO launch returned no game_url.")
+    return game_url
+
+
+def browser_proxy(acc):
+    raw = ""
+    proxy = acc.get("proxy")
+    if isinstance(proxy, dict):
+        raw = proxy.get("https") or proxy.get("http") or ""
+    elif isinstance(proxy, str):
+        raw = proxy
+    if not raw and acc.get("session") is not None:
+        proxies = getattr(acc["session"], "proxies", {}) or {}
+        raw = proxies.get("https") or proxies.get("http") or ""
+    if not raw:
+        return None
+    parsed = urlsplit(raw)
+    if not parsed.hostname:
+        return None
+    result = {
+        "server": "%s://%s:%s" % (parsed.scheme or "http", parsed.hostname, parsed.port or 80),
+    }
+    if parsed.username:
+        result["username"] = urllib.parse.unquote(parsed.username)
+        result["password"] = urllib.parse.unquote(parsed.password or "")
+    return result
+
+
+def normalize_winner(value):
+    text = str(value or "").strip().lower()
+    if text in ("player", "playerwin", "playerwins", "p", "blue"):
+        return "player"
+    if text in ("banker", "bankerwin", "bankerwins", "b", "red"):
+        return "banker"
+    if text in ("tie", "tied", "draw", "t"):
+        return "tie"
+    return ""
+
+
+def find_winner(value):
+    if isinstance(value, dict):
+        for key in ("winner", "result", "winningBetSpot"):
+            winner = normalize_winner(value.get(key))
+            if winner:
+                return winner
+        for key in ("result", "gameData", "gameResult", "currentGame"):
+            if key in value:
+                winner = find_winner(value[key])
+                if winner:
+                    return winner
+    return ""
+
+
+class EvoSeat:
+    def __init__(self, acc, side, amount):
+        self.acc = acc
+        self.phone = acc["phone"]
+        self.side = side
+        self.amount = int(amount)
+        self.context = None
+        self.page = None
+        self.game_frame = None
+        self.phase = ""
+        self.game_id = ""
+        self.accepted = False
+        self.rejected = ""
+        self.resolved = False
+        self.winner = ""
+        self.error = ""
+        self.last_messages = []
+
+    async def open(self, browser):
+        import testscript as ts
+
+        last_error = None
+        for attempt in range(3):
+            if attempt:
+                base_proxy = self.acc.get("proxy") or ts.get_proxy()
+                label = "evo%s%s%s" % (
+                    ts.phone_key(self.phone)[-6:], attempt, random.randint(1000, 9999)
+                )
+                self.acc["proxy"] = ts.sticky_proxy(base_proxy, label)
+            try:
+                await self._open_once(browser)
+                return
+            except Exception as exc:
+                last_error = exc
+                await self.close()
+        raise EvoError("EVO seat connection failed after 3 proxy routes: %s" % last_error)
+
+    async def _open_once(self, browser):
+        import testscript as ts
+
+        self.error = ""
+        game_url = await asyncio.to_thread(launch_game_url, self.acc)
+        self.context = await browser.new_context(
+            ignore_https_errors=True,
+            proxy=browser_proxy(self.acc),
+            user_agent=getattr(ts, "PT_UA", None) or (
+                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+                "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/159.0.0.0 Safari/537.36"
+            ),
+        )
+        await self.context.add_init_script("""
+            window.__evoMessages = [];
+            window.__evoDrainErrors = [];
+            const evoSetAttribute = Element.prototype.setAttribute;
+            Element.prototype.setAttribute = function(name, value) {
+                if (this.tagName === 'SCRIPT' && String(name).toLowerCase() === 'integrity') return;
+                return evoSetAttribute.call(this, name, value);
+            };
+            const evoIntegrity = Object.getOwnPropertyDescriptor(HTMLScriptElement.prototype, 'integrity');
+            if (evoIntegrity && evoIntegrity.set) {
+                Object.defineProperty(HTMLScriptElement.prototype, 'integrity', {
+                    configurable: true,
+                    get: function() { return ''; },
+                    set: function(value) { return; }
+                });
+            }
+        """)
+        await self.context.route("**/baccarat.regular.*.js", self._instrument_route)
+        self.page = await self.context.new_page()
+        await self.page.goto(game_url, wait_until="domcontentloaded", timeout=90000)
+        deadline = time.monotonic() + 90
+        while time.monotonic() < deadline:
+            if self.error:
+                raise EvoError(self.error)
+            for frame in self.page.frames:
+                try:
+                    if await frame.evaluate("!!window.__evoBetSender"):
+                        self.game_frame = frame
+                        break
+                except Exception:
+                    continue
+            if self.game_frame is not None:
+                break
+            if self.page.is_closed():
+                raise EvoError("EVO page closed before the bet sender was ready.")
+            await asyncio.sleep(0.25)
+        else:
+            body = await self.page.locator("body").inner_text()
+            raise EvoError("EVO native bet sender timeout. Page state: %s" % body[:300])
+        if self.error:
+            raise EvoError(self.error)
+        await self.game_frame.evaluate("""
+            () => {
+                const sender = window.__evoBetSender;
+                sender.props.transport.addHandler(message => {
+                    try { window.__evoMessages.push(JSON.parse(JSON.stringify(message))); }
+                    catch (error) { window.__evoDrainErrors.push(String(error)); }
+                });
+            }
+        """)
+        await self.drain()
+
+    async def _instrument_route(self, route):
+        try:
+            response = await route.fetch()
+            source = await response.text()
+            body = instrument_baccarat_bundle(source)
+            await route.fulfill(response=response, body=body)
+        except EvoError as exc:
+            self.error = str(exc)
+            await route.continue_()
+        except Exception:
+            await route.continue_()
+
+    async def drain(self):
+        if self.game_frame is None:
+            return []
+        messages = await self.game_frame.evaluate("""
+            () => {
+                const rows = window.__evoMessages || [];
+                window.__evoMessages = [];
+                return rows;
+            }
+        """)
+        for message in messages:
+            self.process_message(message)
+        if messages:
+            self.last_messages.extend(messages)
+            self.last_messages = self.last_messages[-80:]
+        return messages
+
+    def update_round(self, payload):
+        if not isinstance(payload, dict):
+            return
+        self.game_id = str(payload.get("gameId") or payload.get("game_id") or self.game_id or "")
+        betting = str(payload.get("betting") or payload.get("phase") or "")
+        if betting:
+            self.phase = betting
+        dealing = str(payload.get("dealing") or "")
+        if dealing.lower() in ("finished", "cancelled"):
+            self.resolved = True
+        winner = find_winner(payload)
+        if winner:
+            self.winner = winner
+            self.resolved = True
+
+    def process_message(self, message):
+        if not isinstance(message, dict):
+            return
+        kind = str(message.get("type") or "")
+        payload = message.get("payload") or {}
+        if kind == "baccarat.tableState":
+            current = payload.get("currentGame") or {}
+            self.update_round(current)
+        elif kind in ("baccarat.newGame", "baccarat.gameState"):
+            if kind == "baccarat.newGame" and self.game_id != str(payload.get("gameId") or self.game_id):
+                self.accepted = False
+                self.rejected = ""
+                self.resolved = False
+                self.winner = ""
+            self.update_round(payload)
+        elif kind == "baccarat.playerBettingState":
+            state = payload.get("state") or {}
+            status = str(state.get("status") or "").lower()
+            if status == "accepted":
+                self.accepted = True
+                self.rejected = ""
+            elif status in ("rejected", "cancelled"):
+                self.rejected = json.dumps(state.get("rejectedBets") or state, ensure_ascii=False)[:500]
+            winner = find_winner(state)
+            if winner:
+                self.winner = winner
+        elif kind == "baccarat.playerBetResponse":
+            error = payload.get("error") or payload.get("message")
+            if error:
+                self.rejected = str(error)[:500]
+        elif kind == "baccarat.resolved":
+            self.resolved = True
+            self.update_round(payload)
+            self.winner = find_winner(payload) or self.winner
+
+    async def place_bet(self):
+        if self.amount < 1:
+            raise EvoError("All-in amount is zero.")
+        await self.game_frame.evaluate(
+            "bet => window.__evoBetSender.bet({betSpot:bet.side, amount:bet.amount})",
+            {"side": self.side, "amount": self.amount},
+        )
+
+    async def close(self):
+        if self.context is not None:
+            try:
+                await self.context.close()
+            except Exception:
+                pass
+            self.context = None
+            self.page = None
+            self.game_frame = None
+
+
+async def drain_all(seats):
+    for seat in seats:
+        try:
+            await seat.drain()
+        except Exception as exc:
+            seat.error = str(exc)
+
+
+async def wait_bets_open(seats, timeout=100):
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        await drain_all(seats)
+        if all(seat.phase.lower() == "betsopen" and seat.game_id for seat in seats):
+            game_ids = {seat.game_id for seat in seats}
+            if len(game_ids) == 1:
+                return seats[0].game_id
+        await asyncio.sleep(0.12)
+    states = ["%s=%s/%s" % (seat.phone, seat.phase or "none", seat.game_id or "none") for seat in seats]
+    raise EvoError("Timed out waiting for one common EVO betting round: %s" % ", ".join(states))
+
+
+async def wait_bet_confirmations(seats, timeout=12):
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        await drain_all(seats)
+        if all(seat.accepted or seat.rejected or seat.error for seat in seats):
+            return
+        await asyncio.sleep(0.12)
+
+
+async def wait_resolution(seats, timeout=100):
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        await drain_all(seats)
+        if any(seat.resolved for seat in seats):
+            return next((seat.winner for seat in seats if seat.winner), "")
+        await asyncio.sleep(0.25)
+    return ""
+
+
+async def settle_hall_balances(seats, winner, timeout=35):
+    import testscript as ts
+
+    previous = {seat.phone: float(seat.acc.get("balance") or 0) for seat in seats}
+    deadline = time.monotonic() + timeout
+    pending = {seat.phone: seat for seat in seats}
+    while pending and time.monotonic() < deadline:
+        rows = await asyncio.gather(*[
+            asyncio.to_thread(ts._bac_hall_bal, seat.acc) for seat in pending.values()
+        ])
+        for phone, balance in list(zip(list(pending), rows)):
+            seat = pending[phone]
+            if balance is None:
+                continue
+            before = previous[phone]
+            changed = abs(balance - before) > 0.75
+            tie_returned = winner == "tie" and abs(balance - before) <= 0.75
+            lost = balance <= max(0.0, before - int(before)) + 1.0
+            if changed or tie_returned or lost:
+                seat.acc["balance"] = float(balance)
+                pending.pop(phone, None)
+        if pending:
+            await asyncio.sleep(0.8)
+    for phone, seat in pending.items():
+        balance = await asyncio.to_thread(ts._bac_hall_bal, seat.acc)
+        if balance is not None:
+            seat.acc["balance"] = float(balance)
+
+
+async def play_groups_async(bands, workers=1):
+    from playwright.async_api import async_playwright
+
+    import testscript as ts
+
+    seats = []
+    for group in bands:
+        sides = ts._bac_group_sides(group) or {}
+        for acc in group:
+            side_code = sides.get(acc["phone"])
+            side = "Player" if side_code == "0" else "Banker"
+            seats.append(EvoSeat(acc, side, ts._bac_allin_amt(acc)))
+    if not seats:
+        return {}, ""
+
+    playwright = await async_playwright().start()
+    browser = None
+    try:
+        browser = await playwright.chromium.launch(
+            headless=True,
+            args=[
+                "--disable-dev-shm-usage",
+                "--disable-background-timer-throttling",
+                "--disable-backgrounding-occluded-windows",
+                "--disable-renderer-backgrounding",
+                "--mute-audio",
+            ],
+        )
+        semaphore = asyncio.Semaphore(max(1, min(4, int(workers or 1))))
+
+        async def open_limited(seat):
+            async with semaphore:
+                try:
+                    await seat.open(browser)
+                    return True
+                except Exception as exc:
+                    seat.error = str(exc)
+                    return False
+
+        opened = await asyncio.gather(*[open_limited(seat) for seat in seats])
+        if not all(opened):
+            for seat in seats:
+                if seat.error:
+                    print("  %s EVO connect: %s" % (seat.phone, seat.error), flush=True)
+            return {seat.phone: False for seat in seats}, ""
+        try:
+            await wait_bets_open(seats)
+            await asyncio.gather(*[seat.place_bet() for seat in seats])
+            await wait_bet_confirmations(seats)
+            confirmations = {
+                seat.phone: bool(seat.accepted and not seat.rejected) for seat in seats
+            }
+            if not any(confirmations.values()):
+                for seat in seats:
+                    if seat.rejected:
+                        print("  %s EVO bet rejected: %s" % (seat.phone, seat.rejected), flush=True)
+                return {seat.phone: False for seat in seats}, ""
+            winner = await wait_resolution(seats)
+            await settle_hall_balances(seats, winner)
+            return confirmations, winner
+        except EvoError as exc:
+            print("  EVO round stopped: %s" % exc, flush=True)
+            return {seat.phone: False for seat in seats}, ""
+    finally:
+        await asyncio.gather(*[seat.close() for seat in seats], return_exceptions=True)
+        if browser is not None:
+            try:
+                await browser.close()
+            except Exception:
+                pass
+        await playwright.stop()
+
+
+def play_groups(bands, workers=1):
+    ensure_evo_runtime()
+    return asyncio.run(play_groups_async(bands, workers=workers))
