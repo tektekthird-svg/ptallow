@@ -192,6 +192,7 @@ def prompt_login_passwords(missing_pw=None, default=None):
 # 20 register + 110 deposit + 50 first-deposit bonus + 50 invite = 230 to merge
 AP_DEPOSIT_AMOUNT = 110
 AP_MERGE_STAKE = 230
+OPTION3_DEPOSIT_AMOUNT = 130
 RL_GAME_ID = "227"
 RL_MAX_DIFF = 300.0
 RL_TABLE_ID = "g03y1t9vvuhrfytl"
@@ -203,7 +204,7 @@ DEFAULT_CONFIG = {
     "delay_min": 2,
     "delay_max": 5,
     "max_retry": 3,
-    "deposit_amount": 110,
+    "deposit_amount": OPTION3_DEPOSIT_AMOUNT,
     "activity_id": "285658177817542661",
     "third_game_id": "404",
     # PlaytimeConsole USER_SETTINGS — own PacketStream URL as-is (no _session- pin)
@@ -309,7 +310,7 @@ def load_config():
                     cfg.update(json.load(f))
             except Exception:
                 pass
-        cfg["deposit_amount"] = int(AP_DEPOSIT_AMOUNT)
+        cfg["deposit_amount"] = int(OPTION3_DEPOSIT_AMOUNT)
         if str(cfg.get("activity_id")) in DEAD_ACTIVITY_IDS:
             cfg["activity_id"] = LIVE_ACTIVITY_ID
             save_config(cfg)
@@ -343,7 +344,7 @@ def refresh_activity_id(session, token, suid, device_id, cfg):
     return cfg.get("activity_id", LIVE_ACTIVITY_ID)
 
 def save_config(cfg):
-    cfg["deposit_amount"] = int(AP_DEPOSIT_AMOUNT)
+    cfg["deposit_amount"] = int(OPTION3_DEPOSIT_AMOUNT)
     with _CONFIG_LOCK:
         with open(CONFIG_FILE, "w", encoding="utf-8") as f:
             json.dump(cfg, f, indent=2)
@@ -7974,7 +7975,7 @@ def mutual_invite(cfg):
     ) or act_id)
     print(f"{C.Y}live activity_id: {act_id}{C.END}")
 
-    amount = cfg.get("deposit_amount", 110)
+    amount = cfg.get("deposit_amount", OPTION3_DEPOSIT_AMOUNT)
     short = []
     for s in sessions:
         bal_txt = get_balance(s["session"], s["token"], s["suid"], s["device_id"], phone=s["phone"])
@@ -8373,7 +8374,7 @@ def _json_acc_row(json_acc, phone):
 
 def run_deposit_mode(cfg):
     print(f"""
-{C.M}DEPOSIT + CLAIM 50 + INVITE{C.END}
+{C.M}DEPOSIT {OPTION3_DEPOSIT_AMOUNT} + CLAIM 50 + INVITE{C.END}
   {C.G}[2]{C.END} Paste accounts (phone or phone|pw)
   {C.G}[3]{C.END} Load from depo.txt
 
@@ -8452,7 +8453,7 @@ def run_deposit_mode(cfg):
 
     proxy = load_proxy()
     all_acc = {phone_key(a["phone"]): a for a in load_accounts()}
-    amount = cfg.get("deposit_amount", 110)
+    amount = cfg.get("deposit_amount", OPTION3_DEPOSIT_AMOUNT)
     auto_ans = input(f"{C.C}Auto pay via PayMongo? [Y/n]: {C.END}").strip().lower()
     auto_pay = auto_ans not in ("n", "no")
     invite_ans = input(f"{C.C}Run mutual invite (1 help / 1 invite per account)? [Y/n]: {C.END}").strip().lower()
@@ -11274,7 +11275,7 @@ def _bac_synced_round(groups, metas, min_timer=6, wait_s=80, game_id="404", cfg=
     return bet_results, fire_groups, opened, result
 
 
-def run_baccarat_merge(cfg, phones=None, workers=None, max_diff=None, extra_acc=None, max_bal=None):
+def run_baccarat_merge(cfg, phones=None, workers=None, max_diff=None, extra_acc=None, max_bal=None, game_engine="pp"):
     all_acc = {phone_key(a["phone"]): a for a in load_accounts()}
     if extra_acc:
         for row in extra_acc:
@@ -11309,7 +11310,7 @@ def run_baccarat_merge(cfg, phones=None, workers=None, max_diff=None, extra_acc=
         max_bal = 5000.0 if max_bal is None else max(10.0, float(max_bal))
     else:
         print(f"""
-{C.M}BACCARAT PYRAMID  (all-in, same as coin toss){C.END}
+{C.M}{'EVO NO COMMISSION BACCARAT PYRAMID' if game_engine == 'evo' else 'BACCARAT PYRAMID'}  (all-in, same as coin toss){C.END}
   Empty (<10) skip. Scan all bals first. Same-amount tables plus every close pair
   within max diff. All matched groups fire on the same game (barrier + thread pool).
   Half Player / Banker per group. Hit max → winner.txt.
@@ -11486,6 +11487,127 @@ def run_baccarat_merge(cfg, phones=None, workers=None, max_diff=None, extra_acc=
         go = input(f"{C.Y}Start merge? [Y/n]: {C.END}").strip().lower()
         if go in ("n", "no"):
             return show_final()
+
+    if game_engine == "evo":
+        ensure_evo_baccarat_module()
+        from evo_baccarat import play_groups
+
+        round_num = 0
+        empty_streak = 0
+        while len(active) >= 2:
+            active = [a for a in active if a["balance"] >= 10 and not a.get("pp_dead")]
+            if len(active) < 2:
+                break
+            round_num += 1
+            if round_num > 24:
+                print(f"{C.Y}stopped after 24 rounds{C.END}")
+                break
+
+            miss = [a for a in active if a.get("missed_fire")]
+            for acc in miss:
+                print(f"  {C.Y}{acc['phone']} sit bal={acc['balance']:.2f} (missed last EVO bet){C.END}")
+                acc["missed_fire"] = False
+            alive = [a for a in active if a not in miss]
+            if len(alive) < 2:
+                break
+
+            bands, sit_band, kind = _bac_pick_bands(alive, max_diff)
+            if kind != "same":
+                print(f"  {C.C}{kind}{C.END}")
+            if sit_band:
+                print(f"  sit {len(sit_band)} (waiting / odd)")
+            if not bands:
+                print(f"  {C.Y}No pair within max diff {max_diff:.0f}. Stop.{C.END}")
+                break
+
+            involved = []
+            seen = set()
+            for group in bands:
+                for acc in group:
+                    if acc["phone"] not in seen:
+                        involved.append(acc)
+                        seen.add(acc["phone"])
+            print(f"\n{C.M}=== EVO ROUND {round_num} | {len(involved)} seats | {len(bands)} bands | pool {len(active)} ==={C.END}")
+            for group in bands:
+                amounts = [_bac_allin_amt(acc) for acc in group]
+                sides = _bac_group_sides(group) or {}
+                player_count = sum(1 for acc in group if sides.get(acc["phone"]) == "0")
+                print(
+                    f"  {C.G}all-in {min(amounts)}-{max(amounts)} | "
+                    f"Player {player_count} / Banker {len(group) - player_count}{C.END}"
+                )
+
+            hold = set(acc["phone"] for acc in involved)
+            for acc in active:
+                if acc["phone"] not in hold and acc.get("ip"):
+                    _bac_free_ip(acc, used_ips)
+
+            old_bals = {acc["phone"]: float(acc.get("balance") or 0) for acc in involved}
+            try:
+                bet_results, round_result = play_groups(bands, workers=workers)
+            except Exception as exc:
+                print(f"  {C.R}EVO round error: {exc}{C.END}")
+                bet_results, round_result = {acc["phone"]: False for acc in involved}, ""
+
+            if round_result:
+                print(f"  {C.C}EVO result: {round_result}{C.END}")
+            confirmed = sum(1 for value in bet_results.values() if value)
+            print(f"  EVO accepted {confirmed}/{len(involved)}")
+            if confirmed == 0:
+                empty_streak += 1
+                for acc in involved:
+                    acc["missed_fire"] = True
+                if empty_streak >= 5:
+                    print(f"  {C.Y}5 empty EVO rounds. Stop.{C.END}")
+                    break
+                time.sleep(2)
+                continue
+            empty_streak = 0
+
+            moved = []
+            stuck = []
+            for acc in involved:
+                previous = old_bals.get(acc["phone"], 0.0)
+                if abs(float(acc.get("balance") or 0) - previous) > 0.75:
+                    moved.append(acc)
+                    acc["missed_fire"] = False
+                else:
+                    stuck.append(acc)
+            if not moved and round_result in ("tie", "equal", "draw"):
+                print(f"  {C.G}EVO tie — wallets returned{C.END}")
+                for acc in involved:
+                    acc["missed_fire"] = False
+            else:
+                for acc in involved:
+                    acc["missed_fire"] = not bool(bet_results.get(acc["phone"])) or acc in stuck
+                if stuck:
+                    print(f"  {C.Y}EVO unchanged / missed: {', '.join(a['phone'] for a in stuck)}{C.END}")
+
+            balance_changes = {}
+            for acc in involved:
+                known_bal[phone_key(acc["phone"])] = acc["balance"]
+                balance_changes[acc["phone"]] = {"balance": acc["balance"]}
+            try:
+                update_accounts_json(balance_changes)
+            except Exception:
+                pass
+
+            still = []
+            for acc in active:
+                known_bal[phone_key(acc["phone"])] = acc["balance"]
+                if acc["balance"] >= max_bal:
+                    save_winner(acc["phone"], acc["balance"])
+                    win_n += 1
+                    _bac_free_ip(acc, used_ips)
+                elif acc["balance"] >= 10 and not acc.get("pp_dead"):
+                    still.append(acc)
+                else:
+                    empty_n += 1
+                    _bac_free_ip(acc, used_ips)
+            active = still
+            print(f"  {C.C}pool {len(active)}  winners {win_n}  empty {empty_n}{C.END}")
+            flush_has_balance()
+        return show_final()
 
     game_id = "404"
     round_num = 0
@@ -19343,7 +19465,7 @@ def print_menu():
   {C.G}[0]{C.END} KingLaro Register (HAR-based)
   {C.G}[1]{C.END} Register (manual)
   {C.G}[2]{C.END} CypherLink Auto Register
-  {C.G}[3]{C.END} Deposit → credit → bonus 50 → invite (1 help / 1 invite)
+  {C.G}[3]{C.END} Deposit 130 → credit → bonus 50 → invite (1 help / 1 invite)
   {C.G}[38]{C.END} Deposit 10 → claim bonus (register 20 + first-deposit, no invite)
   {C.G}[4]{C.END} Check + Claim all
   {C.G}[5]{C.END} Mutual Invite (1 help / 1 invite each)
@@ -19352,7 +19474,7 @@ def print_menu():
   {C.G}[28]{C.END} Set Proxy / Captcha
   {C.G}[8]{C.END} Exit
   {C.G}[9]{C.END} Baccarat Cross-Bet (2 accounts)
-  {C.G}[10]{C.END} Baccarat Pyramid (all-in, max diff 500)
+  {C.G}[10]{C.END} EVO No Commission Baccarat Pyramid (all-in, max diff 500)
   {C.G}[33]{C.END} PTGaming Baccarat merge (paste → same flow as [10])
   {C.G}[11]{C.END} Auto Pilot Baccarat (paste → deposit 110 +50 → invite +50 → baccarat → tarya 100)
   {C.G}[29]{C.END} Auto Pilot Roulette (paste → deposit 110 +50 → invite +50 → 1st/2nd/3rd 12)
@@ -19420,9 +19542,28 @@ def check_hwid():
         print(f"{C.R}Activation check failed: {e}{C.END}")
         return False
 
-VERSION = "1.0.12"
+VERSION = "1.0.13"
 VERSION_URL = "https://raw.githubusercontent.com/tektekthird-svg/ptallow/main/version.txt"
 UPDATE_URL = "https://raw.githubusercontent.com/tektekthird-svg/ptallow/main/justine_pogi.py"
+EVO_MODULE_URL = "https://raw.githubusercontent.com/tektekthird-svg/ptallow/main/evo_baccarat.py"
+
+
+def ensure_evo_baccarat_module():
+    module_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "evo_baccarat.py")
+    if os.path.isfile(module_path):
+        return module_path
+    response = requests.get(EVO_MODULE_URL, timeout=60, headers={"Cache-Control": "no-cache"})
+    if response.status_code != 200:
+        raise RuntimeError("EVO module download failed (HTTP %s)." % response.status_code)
+    data = response.content
+    if len(data) < 5000 or not data.lstrip().startswith((b"import", b"#", b'"""')):
+        raise RuntimeError("EVO module download was invalid.")
+    temporary = module_path + ".new"
+    with open(temporary, "wb") as handle:
+        handle.write(data)
+    os.replace(temporary, module_path)
+    print(f"  {C.G}Downloaded evo_baccarat.py{C.END}")
+    return module_path
 
 def _ver_tuple(s):
     nums = [int(x) for x in re.findall(r"\d+", str(s or ""))][:3]
@@ -19676,7 +19817,7 @@ def main():
             elif c == "9":
                 run_baccarat_crossbet(cfg)
             elif c == "10":
-                run_baccarat_merge(cfg)
+                run_baccarat_merge(cfg, game_engine="evo")
             elif c == "33":
                 run_pt_baccarat_paste(cfg)
             elif c == "11":
