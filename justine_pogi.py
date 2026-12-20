@@ -19542,27 +19542,34 @@ def check_hwid():
         print(f"{C.R}Activation check failed: {e}{C.END}")
         return False
 
-VERSION = "1.0.13"
+VERSION = "1.0.14"
 VERSION_URL = "https://raw.githubusercontent.com/tektekthird-svg/ptallow/main/version.txt"
 UPDATE_URL = "https://raw.githubusercontent.com/tektekthird-svg/ptallow/main/justine_pogi.py"
 EVO_MODULE_URL = "https://raw.githubusercontent.com/tektekthird-svg/ptallow/main/evo_baccarat.py"
+EVO_REQUIRED_MODULE_VERSION = "1.0.14"
 
 
 def ensure_evo_baccarat_module():
     module_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "evo_baccarat.py")
+    marker = ('EVO_MODULE_VERSION = "%s"' % EVO_REQUIRED_MODULE_VERSION).encode()
     if os.path.isfile(module_path):
-        return module_path
+        try:
+            with open(module_path, "rb") as handle:
+                if marker in handle.read():
+                    return module_path
+        except OSError:
+            pass
     response = requests.get(EVO_MODULE_URL, timeout=60, headers={"Cache-Control": "no-cache"})
     if response.status_code != 200:
         raise RuntimeError("EVO module download failed (HTTP %s)." % response.status_code)
     data = response.content
-    if len(data) < 5000 or not data.lstrip().startswith((b"import", b"#", b'"""')):
-        raise RuntimeError("EVO module download was invalid.")
+    if len(data) < 5000 or marker not in data or not data.lstrip().startswith((b"import", b"#", b'"""')):
+        raise RuntimeError("EVO module download was invalid or had the wrong version.")
     temporary = module_path + ".new"
     with open(temporary, "wb") as handle:
         handle.write(data)
     os.replace(temporary, module_path)
-    print(f"  {C.G}Downloaded evo_baccarat.py{C.END}")
+    print(f"  {C.G}Updated evo_baccarat.py to {EVO_REQUIRED_MODULE_VERSION}{C.END}")
     return module_path
 
 def _ver_tuple(s):
