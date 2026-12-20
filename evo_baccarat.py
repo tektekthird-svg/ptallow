@@ -9,7 +9,7 @@ import urllib.parse
 from urllib.parse import urlsplit
 
 TABLE_ID = "NoCommBac0000001"
-EVO_MODULE_VERSION = "1.0.14"
+EVO_MODULE_VERSION = "1.0.15"
 COMPANY_ID = "3"
 GAME_URL_PATH = "/api/v2/jili/login"
 BET_SENDER_NEEDLE = "constructor(t){this.props=t,this.bet=this.bet.bind(this)"
@@ -299,6 +299,18 @@ class EvoSeat:
             self.winner = winner
             self.resolved = True
 
+    def process_bet_state(self, state):
+        if not isinstance(state, dict):
+            return
+        status = str(state.get("status") or "").lower()
+        accepted_bets = state.get("acceptedBets") or {}
+        rejected_bets = state.get("rejectedBets") or {}
+        if status == "accepted" or accepted_bets:
+            self.accepted = True
+            self.rejected = ""
+        if status in ("rejected", "cancelled") or rejected_bets:
+            self.rejected = json.dumps(rejected_bets or state, ensure_ascii=False)[:500]
+
     def process_message(self, message):
         if not isinstance(message, dict):
             return
@@ -316,19 +328,15 @@ class EvoSeat:
             self.update_round(payload)
         elif kind == "baccarat.playerBettingState":
             state = payload.get("state") or {}
-            status = str(state.get("status") or "").lower()
-            if status == "accepted":
-                self.accepted = True
-                self.rejected = ""
-            elif status in ("rejected", "cancelled"):
-                self.rejected = json.dumps(state.get("rejectedBets") or state, ensure_ascii=False)[:500]
+            self.process_bet_state(state)
             winner = find_winner(state)
             if winner:
                 self.winner = winner
         elif kind == "baccarat.playerBetResponse":
-            error = payload.get("error") or payload.get("message")
+            self.process_bet_state(payload.get("state") or {})
+            error = payload.get("errorCode") or payload.get("error") or payload.get("message")
             if error:
-                self.rejected = str(error)[:500]
+                self.rejected = "EVO bet error %s" % str(error)[:480]
         elif kind == "baccarat.resolved":
             self.resolved = True
             self.update_round(payload)
@@ -337,9 +345,17 @@ class EvoSeat:
     async def place_bet(self):
         if self.amount < 1:
             raise EvoError("All-in amount is zero.")
+        if not self.game_id:
+            raise EvoError("Cannot bet without a current EVO game ID.")
         await self.game_frame.evaluate(
-            "bet => window.__evoBetSender.bet({betSpot:bet.side, amount:bet.amount})",
-            {"side": self.side, "amount": self.amount},
+            """
+            bet => {
+                const sender = window.__evoBetSender;
+                sender.props.agX.setGameRoundId(bet.gameId);
+                sender.bet({betSpot:bet.side, amount:bet.amount});
+            }
+            """,
+            {"side": self.side, "amount": self.amount, "gameId": self.game_id},
         )
 
     async def close(self):
