@@ -1,15 +1,21 @@
 import asyncio
+import base64
+import io
 import json
 import os
 import random
 import subprocess
 import sys
+import threading
 import time
 import urllib.parse
+import uuid
 from urllib.parse import urlsplit
 
 TABLE_ID = "NoCommBac0000001"
-EVO_MODULE_VERSION = "1.0.21"
+EVO_MODULE_VERSION = "1.0.22"
+RC4_SALT = "7a09a0c36bc69f74425f5b46fd40c5746c4e104a44196bd3d236314c0f823755"
+CLIENT_VERSION = "6.20261218.85803.68726-82ce51583d-r2"
 COMPANY_ID = "3"
 GAME_URL_PATH = "/api/v2/jili/login"
 BET_SENDER_NEEDLE = "constructor(t){this.props=t,this.bet=this.bet.bind(this)"
@@ -643,6 +649,320 @@ async def play_groups_async(bands, workers=1):
         await playwright.stop()
 
 
+def rc4_crypt(key, data):
+    state = list(range(256))
+    j = 0
+    for i in range(256):
+        j = (j + state[i] + key[i % len(key)]) % 256
+        state[i], state[j] = state[j], state[i]
+    output = bytearray()
+    i = j = 0
+    for value in data:
+        i = (i + 1) & 255
+        j = (j + state[i]) & 255
+        state[i], state[j] = state[j], state[i]
+        output.append(value ^ state[(state[i] + state[j]) & 255])
+    return bytes(output)
+
+
+def encode_ws_message(message, key):
+    payload = b"\x00" + json.dumps(message, separators=(",", ":")).encode("utf-8")
+    return b"\x01\x03" + rc4_crypt(key, payload)
+
+
+def decode_ws_message(raw, key):
+    if len(raw) < 4 or raw[0] != 1 or raw[1] not in (1, 3):
+        raise EvoError("Unsupported EVO WebSocket frame header.")
+    payload = rc4_crypt(key, raw[2:])
+    if payload[0] == 1:
+        import zstandard
+        payload = zstandard.ZstdDecompressor().stream_reader(io.BytesIO(payload[1:])).read()
+    else:
+        payload = payload[1:]
+    return json.loads(payload.decode("utf-8"))
+
+
+def api_proxy_dict(acc):
+    proxy = acc.get("proxy")
+    if isinstance(proxy, dict):
+        raw = proxy.get("https") or proxy.get("http") or ""
+        if raw:
+            return {"http": raw, "https": raw}
+    elif isinstance(proxy, str) and proxy:
+        return {"http": proxy, "https": proxy}
+    return dict(getattr(acc.get("session"), "proxies", {}) or {})
+
+
+def ensure_api_runtime():
+    from curl_cffi import requests as curl_requests
+    if not hasattr(curl_requests, "WebSocket"):
+        subprocess.check_call(
+            [sys.executable, "-m", "pip", "install", "curl_cffi==0.17.1"],
+            timeout=240,
+        )
+    try:
+        import zstandard  # noqa: F401
+    except ImportError:
+        subprocess.check_call(
+            [sys.executable, "-m", "pip", "install", "zstandard==0.25.0"],
+            timeout=240,
+        )
+
+
+class ApiSeat(EvoSeat):
+    def __init__(self, acc, side, amount, group_index=0):
+        super().__init__(acc, side, amount, group_index=group_index)
+        self.http = None
+        self.ws = None
+        self.ws_key = b""
+        self.socket_lock = threading.RLock()
+        self.last_ping = 0.0
+
+    def _close_sync(self):
+        if self.ws is not None:
+            try:
+                self.ws.close()
+            except Exception:
+                pass
+            self.ws = None
+        if self.http is not None:
+            try:
+                self.http.close()
+            except Exception:
+                pass
+            self.http = None
+
+    def _open_sync(self):
+        from curl_cffi import requests as curl_requests
+
+        self._close_sync()
+        game_url = launch_game_url(self.acc)
+        proxy = api_proxy_dict(self.acc)
+        self.http = curl_requests.Session(impersonate="chrome131", proxies=proxy)
+        entry = self.http.get(game_url, allow_redirects=True, timeout=35)
+        rejection = entry_rejection(entry.text or "")
+        if rejection:
+            raise EvoError(rejection)
+        if entry.status_code != 200:
+            raise EvoError("EVO API entry returned HTTP %s." % entry.status_code)
+        parsed_entry = urlsplit(str(entry.url))
+        origin = "%s://%s" % (parsed_entry.scheme, parsed_entry.netloc)
+        setup_response = self.http.get(origin + "/setup", params={
+            "device": "desktop",
+            "wrapped": "true",
+            "locale": "en-GB",
+            "client_version": CLIENT_VERSION,
+        }, timeout=30)
+        config_response = self.http.get(origin + "/config", params={
+            "table_id": TABLE_ID,
+            "client_version": CLIENT_VERSION,
+        }, timeout=30)
+        setup = setup_response.json()
+        config = config_response.json()
+        if setup_response.status_code != 200 or config_response.status_code != 200:
+            raise EvoError("EVO API setup/config request failed.")
+        session_id = str(setup.get("session_id") or "")
+        user_id = str(setup.get("user_id") or config.get("playerId") or "")
+        if not session_id or not user_id:
+            raise EvoError("EVO API setup did not return session/user IDs.")
+        if str(config.get("table_id") or TABLE_ID) != TABLE_ID:
+            raise EvoError("EVO API config returned the wrong table.")
+        instance = "%s-%s-%s" % (uuid.uuid4().hex[:6], user_id, TABLE_ID)
+        nonce = base64.b64encode(os.urandom(16)).decode("ascii")
+        self.ws_key = (RC4_SALT + ":" + instance + ":" + nonce).encode("utf-8")
+        query = urllib.parse.urlencode({
+            "messageFormat": "json",
+            "EVOSESSIONID": session_id,
+            "instance": instance,
+            "client_version": CLIENT_VERSION,
+            "encrypted": "true",
+            "nonce": nonce,
+        })
+        ws_url = "wss://%s/public/baccarat/player/game/%s/socket?%s" % (
+            parsed_entry.netloc, TABLE_ID, query,
+        )
+        self.ws = curl_requests.WebSocket()
+        self.ws.connect(
+            ws_url,
+            headers={
+                "Origin": origin,
+                "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+                              "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+            },
+            cookies={item.name: item.value for item in self.http.cookies.jar},
+            proxies=proxy,
+            impersonate="chrome131",
+            verify=False,
+            referer=origin + "/",
+            timeout=15,
+        )
+        self.last_ping = time.monotonic()
+
+    async def open(self, browser=None):
+        import testscript as ts
+
+        del browser
+        last_error = None
+        for attempt in range(3):
+            if attempt:
+                base_proxy = self.acc.get("proxy") or ts.get_proxy()
+                label = "api%s%s%s" % (
+                    ts.phone_key(self.phone)[-6:], attempt, random.randint(1000, 9999)
+                )
+                self.acc["proxy"] = ts.sticky_proxy(base_proxy, label)
+            try:
+                await asyncio.to_thread(self._open_sync)
+                return
+            except Exception as exc:
+                last_error = exc
+                await asyncio.to_thread(self._close_sync)
+        raise EvoError("EVO API connection failed after 3 routes: %s" % last_error)
+
+    def _send_json(self, message):
+        if self.ws is None:
+            raise EvoError("EVO API socket is not connected.")
+        with self.socket_lock:
+            self.ws.send_binary(encode_ws_message(message, self.ws_key))
+
+    def _drain_sync(self):
+        from curl_cffi import requests as curl_requests
+
+        if self.ws is None:
+            return []
+        rows = []
+        with self.socket_lock:
+            for _ in range(30):
+                try:
+                    raw, _flags = self.ws.recv(timeout=0.1)
+                except curl_requests.WebSocketTimeout:
+                    break
+                if not raw:
+                    continue
+                message = json.loads(raw) if isinstance(raw, str) else decode_ws_message(raw, self.ws_key)
+                kind = str(message.get("type") or "")
+                payload = message.get("args") or message.get("payload") or {}
+                if not kind and "subscribe" in message:
+                    kind = "subscribe"
+                    payload = message.get("subscribe") or {}
+                if kind:
+                    rows.append({
+                        "type": kind,
+                        "payload": payload,
+                        "timestamp": message.get("time") or message.get("timestamp") or 0,
+                        "id": message.get("id"),
+                    })
+        if time.monotonic() - self.last_ping >= 20:
+            self._send_json({
+                "id": uuid.uuid4().hex[:10],
+                "type": "metrics.ping",
+                "args": {"t": int(time.time() * 1000)},
+            })
+            self.last_ping = time.monotonic()
+        return rows
+
+    async def drain(self):
+        if self.ws is None:
+            return []
+        messages = await asyncio.to_thread(self._drain_sync)
+        for message in messages:
+            self.process_message(message)
+        if messages:
+            self.last_messages.extend(messages)
+            self.last_messages = self.last_messages[-80:]
+        return messages
+
+    async def place_bet(self):
+        if self.amount < 1 or not self.game_id:
+            raise EvoError("Cannot place an API bet without amount and game ID.")
+        timestamp = int(time.time() * 1000)
+        message = {
+            "id": uuid.uuid4().hex[:10],
+            "type": "baccarat.playerBetRequest",
+            "args": {
+                "gameId": self.game_id,
+                "replyId": "baccarat.playerBetRequest-%s-%s" % (random.randint(0, 999999999), timestamp),
+                "timestamp": timestamp,
+                "betTags": {"btTableView": "0", "orientation": "landscape"},
+                "action": {"name": "Chips", "chips": {self.side: self.amount}},
+                "correlationId": uuid.uuid4().hex[:20],
+            },
+        }
+        await asyncio.to_thread(self._send_json, message)
+        print("  %s EVO API bet sent: %s %s" % (self.phone, self.side, self.amount), flush=True)
+
+    async def close(self):
+        await asyncio.to_thread(self._close_sync)
+
+
+async def play_groups_api_async(bands, workers=1):
+    import testscript as ts
+
+    seats = []
+    for group_index, group in enumerate(bands):
+        sides = ts._bac_group_sides(group) or {}
+        for acc in group:
+            side = "Player" if sides.get(acc["phone"]) == "0" else "Banker"
+            seats.append(ApiSeat(acc, side, ts._bac_allin_amt(acc), group_index=group_index))
+    if not seats:
+        return {}, ""
+    all_seats = list(seats)
+    print("  EVO direct API transport (no Chrome)", flush=True)
+    try:
+        semaphore = asyncio.Semaphore(max(1, min(4, int(workers or 1))))
+
+        async def open_limited(seat):
+            async with semaphore:
+                try:
+                    await seat.open()
+                    return True
+                except Exception as exc:
+                    seat.error = str(exc)
+                    return False
+
+        opened = await asyncio.gather(*[open_limited(seat) for seat in seats])
+        for seat in seats:
+            if seat.error:
+                print("  %s EVO API connect: %s" % (seat.phone, seat.error), flush=True)
+        seats, excluded = balanced_open_seats(seats, opened)
+        if excluded:
+            print("  EVO API sit out: %s" % ", ".join(seat.phone for seat in excluded), flush=True)
+        if not seats:
+            return {seat.phone: False for seat in all_seats}, ""
+        try:
+            await wait_bets_open(seats)
+            await asyncio.gather(*[seat.place_bet() for seat in seats])
+            await wait_bet_confirmations(seats)
+            registered = [seat for seat in seats if seat.placed_once]
+            print("  EVO API registered %d/%d | accepted %d" % (
+                len(registered), len(seats), sum(1 for seat in seats if seat.accepted_once),
+            ), flush=True)
+            if not registered and not any(seat.accepted_once for seat in seats):
+                for seat in seats:
+                    print("  %s EVO API no registration: %s" % (seat.phone, seat.rejected or seat.error), flush=True)
+                return {seat.phone: False for seat in all_seats}, ""
+            winner = await wait_resolution(seats)
+            await drain_all(seats)
+            confirmations = {seat.phone: False for seat in excluded}
+            confirmations.update({
+                seat.phone: bool(seat.accepted_once and not seat.rejected) for seat in seats
+            })
+            for seat in seats:
+                if seat.rejected:
+                    print("  %s EVO bet rejected: %s" % (seat.phone, seat.rejected), flush=True)
+            await settle_hall_balances(seats, winner)
+            return confirmations, winner
+        except EvoError as exc:
+            print("  EVO API round stopped: %s" % exc, flush=True)
+            return {seat.phone: False for seat in all_seats}, ""
+    finally:
+        await asyncio.gather(*[seat.close() for seat in all_seats], return_exceptions=True)
+
+
 def play_groups(bands, workers=1):
+    ensure_api_runtime()
+    return asyncio.run(play_groups_api_async(bands, workers=workers))
+
+
+def play_groups_browser(bands, workers=1):
     ensure_evo_runtime()
     return asyncio.run(play_groups_async(bands, workers=workers))
