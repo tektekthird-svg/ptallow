@@ -19560,11 +19560,11 @@ def check_hwid():
         print(f"{C.R}Activation check failed: {e}{C.END}")
         return False
 
-VERSION = "1.0.21"
+VERSION = "1.0.22"
 VERSION_URL = "https://raw.githubusercontent.com/tektekthird-svg/ptallow/main/version.txt"
 UPDATE_URL = "https://raw.githubusercontent.com/tektekthird-svg/ptallow/main/justine_pogi.py"
 EVO_MODULE_URL = "https://raw.githubusercontent.com/tektekthird-svg/ptallow/main/evo_baccarat.py"
-EVO_REQUIRED_MODULE_VERSION = "1.0.21"
+EVO_REQUIRED_MODULE_VERSION = "1.0.22"
 
 
 def ensure_evo_baccarat_module():
