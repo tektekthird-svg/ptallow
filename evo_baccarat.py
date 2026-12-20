@@ -9,7 +9,7 @@ import urllib.parse
 from urllib.parse import urlsplit
 
 TABLE_ID = "NoCommBac0000001"
-EVO_MODULE_VERSION = "1.0.20"
+EVO_MODULE_VERSION = "1.0.21"
 COMPANY_ID = "3"
 GAME_URL_PATH = "/api/v2/jili/login"
 BET_SENDER_NEEDLE = "constructor(t){this.props=t,this.bet=this.bet.bind(this)"
@@ -27,13 +27,14 @@ def ensure_evo_runtime():
         import playwright  # noqa: F401
     except ImportError:
         subprocess.check_call([sys.executable, "-m", "pip", "install", "playwright"], timeout=240)
-    from playwright.sync_api import sync_playwright
-
-    with sync_playwright() as playwright:
-        executable = playwright.chromium.executable_path
-    if not os.path.isfile(executable):
+    chrome_paths = [
+        os.path.expandvars(r"%ProgramFiles%\Google\Chrome\Application\chrome.exe"),
+        os.path.expandvars(r"%ProgramFiles(x86)%\Google\Chrome\Application\chrome.exe"),
+        os.path.expandvars(r"%LocalAppData%\Google\Chrome\Application\chrome.exe"),
+    ]
+    if not any(os.path.isfile(path) for path in chrome_paths):
         subprocess.check_call(
-            [sys.executable, "-m", "playwright", "install", "chromium"],
+            [sys.executable, "-m", "playwright", "install", "chrome"],
             timeout=600,
         )
     _runtime_ready = True
@@ -566,8 +567,10 @@ async def play_groups_async(bands, workers=1):
     browser = None
     try:
         browser = await playwright.chromium.launch(
-            headless=True,
+            channel="chrome",
+            headless=False,
             args=[
+                "--start-minimized",
                 "--disable-dev-shm-usage",
                 "--disable-background-timer-throttling",
                 "--disable-backgrounding-occluded-windows",
