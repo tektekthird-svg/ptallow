@@ -11558,7 +11558,7 @@ def run_baccarat_merge(cfg, phones=None, workers=None, max_diff=None, extra_acc=
             engine_version = FANTAN_MODULE_VERSION
         else:
             ensure_evo_baccarat_module()
-            from evo_baccarat import play_groups, EVO_MODULE_VERSION
+            from evo_baccarat import play_groups_browser as play_groups, EVO_MODULE_VERSION
             engine_version = EVO_MODULE_VERSION
 
         print(f"  {C.C}{engine_label} engine {engine_version}{C.END}")
@@ -19558,7 +19558,7 @@ def print_menu():
   {C.G}[28]{C.END} Set Proxy / Captcha
   {C.G}[8]{C.END} Exit
   {C.G}[9]{C.END} Baccarat Cross-Bet (2 accounts)
-  {C.G}[10]{C.END} King Midas Fan Tan Expert Pyramid (Odd/Even, all-in, min 150)
+  {C.G}[10]{C.END} EVO No Commission Baccarat Pyramid (Player/Banker, all-in, Chrome)
   {C.G}[33]{C.END} PTGaming Baccarat merge (paste → same flow as [10])
   {C.G}[11]{C.END} Auto Pilot Baccarat (paste → deposit 110 +50 → invite +50 → baccarat → tarya 100)
   {C.G}[29]{C.END} Auto Pilot Roulette (paste → deposit 110 +50 → invite +50 → 1st/2nd/3rd 12)
@@ -19626,7 +19626,7 @@ def check_hwid():
         print(f"{C.R}Activation check failed: {e}{C.END}")
         return False
 
-VERSION = "1.0.32"
+VERSION = "1.0.33"
 VERSION_URL = "https://raw.githubusercontent.com/tektekthird-svg/ptallow/main/version.txt"
 UPDATE_URL = "https://raw.githubusercontent.com/tektekthird-svg/ptallow/main/justine_pogi.py"
 EVO_MODULE_URL = "https://raw.githubusercontent.com/tektekthird-svg/ptallow/main/evo_baccarat.py"
@@ -19934,7 +19934,7 @@ def main():
             elif c == "9":
                 run_baccarat_crossbet(cfg)
             elif c == "10":
-                run_baccarat_merge(cfg, game_engine="fantan")
+                run_baccarat_merge(cfg, game_engine="evo")
             elif c == "33":
                 run_pt_baccarat_paste(cfg)
             elif c == "11":
