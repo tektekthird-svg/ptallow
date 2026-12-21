@@ -8,7 +8,7 @@ from datetime import datetime
 
 import requests
 
-FANTAN_MODULE_VERSION = "1.0.31"
+FANTAN_MODULE_VERSION = "1.0.32"
 GAME_ID = "fan-tan-3"
 PT_GAME_ID = "Fan_Tan_Classic"
 COMPANY_ID = "20"
@@ -557,22 +557,40 @@ def payload_balance(payload):
 
 
 def refresh_seat_balance(seat):
-    for method, path in (
-            ("POST", "/players/sync_balance"), ("GET", "/player"), ("GET", "/sessions/current")):
-        try:
-            response = api(seat["acc"], method, path, seat["token"], timeout=5)
-        except FanTanError:
-            continue
+    acc = seat["acc"]
+    balance = None
+    sync_error = ""
+    try:
+        response = api(acc, "POST", "/players/sync_balance", seat["token"], timeout=5)
         balance = payload_balance(response)
-        if balance is None:
-            continue
-        socket = seat["socket"]
-        with socket.condition:
-            socket.balance = balance
-            socket.balance_at = time.time()
-            socket.condition.notify_all()
-        return balance
-    return None
+    except FanTanError as exc:
+        sync_error = str(exc)
+    if balance is None:
+        try:
+            balance, kind, detail = _ts()._balance_via_token(
+                acc.get("session"), acc.get("token"), acc.get("suid"), acc.get("device_id"),
+                timeout=5, max_retry=1,
+            )
+            if balance is None:
+                print("  %s Fan Tan PT balance refresh failed: %s %s" % (
+                    acc["phone"], kind, detail,
+                ), flush=True)
+        except Exception as exc:
+            print("  %s Fan Tan PT balance refresh error: %s" % (
+                acc["phone"], exc,
+            ), flush=True)
+    if balance is None:
+        if sync_error:
+            print("  %s Fan Tan sync_balance failed: %s" % (
+                acc["phone"], sync_error,
+            ), flush=True)
+        return None
+    socket = seat["socket"]
+    with socket.condition:
+        socket.balance = balance
+        socket.balance_at = time.time()
+        socket.condition.notify_all()
+    return balance
 
 
 def _settle(paired, results, rid):
