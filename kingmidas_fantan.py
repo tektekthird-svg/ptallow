@@ -8,7 +8,7 @@ from datetime import datetime
 
 import requests
 
-FANTAN_MODULE_VERSION = "1.0.30"
+FANTAN_MODULE_VERSION = "1.0.31"
 GAME_ID = "fan-tan-3"
 PT_GAME_ID = "Fan_Tan_Classic"
 COMPANY_ID = "20"
@@ -538,6 +538,43 @@ def wait_shared_result(paired, rid, timeout=25):
     return None
 
 
+def payload_balance(payload):
+    if not isinstance(payload, dict):
+        return None
+    session = payload.get("session") or {}
+    data = payload.get("data") or {}
+    blocks = (
+        payload.get("player"), session.get("player"), data.get("player"),
+        payload, session, data,
+    )
+    for block in blocks:
+        if isinstance(block, dict) and block.get("balance") is not None:
+            try:
+                return float(block["balance"])
+            except (TypeError, ValueError):
+                pass
+    return None
+
+
+def refresh_seat_balance(seat):
+    for method, path in (
+            ("POST", "/players/sync_balance"), ("GET", "/player"), ("GET", "/sessions/current")):
+        try:
+            response = api(seat["acc"], method, path, seat["token"], timeout=5)
+        except FanTanError:
+            continue
+        balance = payload_balance(response)
+        if balance is None:
+            continue
+        socket = seat["socket"]
+        with socket.condition:
+            socket.balance = balance
+            socket.balance_at = time.time()
+            socket.condition.notify_all()
+        return balance
+    return None
+
+
 def _settle(paired, results, rid):
     outcome = wait_shared_result(paired, rid)
     if not outcome:
@@ -546,39 +583,41 @@ def _settle(paired, results, rid):
     if multipliers.get("ft-odd") is None or multipliers.get("ft-even") is None:
         return ["Settlement not confirmed: incomplete Fan Tan result for " + rid], ""
     result_name = "odd" if float(multipliers["ft-odd"]) >= 0 else "even"
-    expected = {}
-    for seat, side in paired:
-        if not results.get(seat["acc"]["phone"]):
-            continue
-        before = seat["balance"]
-        amount = int(float(seat["acc"].get("balance") or before))
-        multiplier = float(multipliers[side])
-        expected[seat["acc"]["phone"]] = round(
-            before - amount if multiplier < 0 else before + amount * multiplier, 2,
-        )
+    stakes = {}
+    for seat, _side in paired:
+        phone = seat["acc"]["phone"]
+        if results.get(phone):
+            before = seat["balance"]
+            stakes[phone] = (before, int(float(seat["acc"].get("balance") or before)))
+
+    def confirmed(seat, side):
+        phone = seat["acc"]["phone"]
+        if phone not in stakes:
+            return True
+        before, amount = stakes[phone]
+        balance = seat["socket"].balance
+        if float(multipliers[side]) < 0:
+            return abs(balance - (before - amount)) <= 0.02
+        return balance > before + 0.02
+
     deadline = time.monotonic() + 32
     while time.monotonic() < deadline:
         missing = []
-        for seat, _side in paired:
-            phone = seat["acc"]["phone"]
-            if phone not in expected:
+        for seat, side in paired:
+            if seat["acc"]["phone"] not in stakes:
                 continue
-            if abs(seat["socket"].balance - expected[phone]) <= 0.02:
+            if confirmed(seat, side):
                 seat["acc"]["balance"] = seat["socket"].balance
             else:
                 missing.append(seat)
         if not missing:
             return [], result_name
         for seat in missing:
-            try:
-                api(seat["acc"], "POST", "/players/sync_balance", seat["token"], timeout=5)
-            except FanTanError:
-                pass
+            refresh_seat_balance(seat)
         time.sleep(1.5)
     return ["Settlement not confirmed: " + ", ".join(
-        seat["acc"]["phone"] for seat, _side in paired
-        if seat["acc"]["phone"] in expected
-        and abs(seat["socket"].balance - expected[seat["acc"]["phone"]]) > 0.02
+        seat["acc"]["phone"] for seat, side in paired
+        if not confirmed(seat, side)
     )], result_name
 
 
