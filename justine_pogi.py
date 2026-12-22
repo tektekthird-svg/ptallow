@@ -14403,20 +14403,22 @@ def run_garuda(cfg):
     result_lock = __import__("threading").Lock()
 
     def one(phone):
-        acc = all_acc.get(phone)
-        password = (acc or {}).get("password") or fill_pass
-        device_id = (acc or {}).get("device_id") or generate_device_id()
-        if not password:
-            print(f"  {C.R}{phone} no password{C.END}", flush=True)
+        acc, saved_token, saved_suid, password, device_id = resolve_saved_auth(phone, all_acc)
+        password = password or fill_pass
+        if not password and not saved_token:
+            print(f"  {C.R}{phone} no password or saved token{C.END}", flush=True)
             with result_lock:
-                results.append((phone, "NO PASS", 0))
+                results.append((phone, "NO AUTH", 0))
             return
         game = None
         done = 0
         try:
             session, use_proxy, ip = open_unique_session(phone, next_proxy() if proxies else None, used_ips, ip_lock)
             print(f"  {phone} login IP={ip}", flush=True)
-            token, suid, uid = login_with_security_check(session, phone, password, device_id, cfg)
+            token, suid, uid = login_with_security_check(
+                session, phone, password, device_id, cfg,
+                existing_token=saved_token, existing_suid=saved_suid, skip_otp=True,
+            )
             if not token:
                 print(f"  {C.R}{phone} login failed{C.END}", flush=True)
                 with result_lock:
@@ -14442,14 +14444,17 @@ def run_garuda(cfg):
                     session, use_proxy, ip = open_unique_session(phone, next_proxy() if proxies else None, used_ips, ip_lock)
                     print(f"  {phone} new IP={ip}", flush=True)
 
-                # Always re-login for a fresh token before opening the table
-                print(f"  {phone} re-login for fresh token...", flush=True)
-                new_token, new_suid, new_uid = login_with_security_check(session, phone, password, device_id, cfg)
-                if not new_token:
-                    print(f"  {C.R}{phone} re-login failed{C.END}", flush=True)
-                    return False
-                token, suid = new_token, new_suid or suid
-                print(f"  {C.G}{phone} fresh token ready{C.END}", flush=True)
+                if rotate:
+                    print(f"  {phone} re-login for fresh token...", flush=True)
+                    new_token, new_suid, new_uid = login_with_security_check(
+                        session, phone, password, device_id, cfg,
+                        existing_token=token, existing_suid=suid, skip_otp=True,
+                    )
+                    if not new_token:
+                        print(f"  {C.R}{phone} re-login failed{C.END}", flush=True)
+                        return False
+                    token, suid = new_token, new_suid or suid
+                    print(f"  {C.G}{phone} fresh token ready{C.END}", flush=True)
 
                 for attempt in range(1, 4):
                     game = garuda_open(session, token, suid, device_id, use_proxy, label=phone)
@@ -14462,9 +14467,11 @@ def run_garuda(cfg):
                             _global_used_ips.add(ip)
                         session, use_proxy, ip = open_unique_session(phone, next_proxy() if proxies else None, used_ips, ip_lock)
                         print(f"  {phone} new IP={ip}", flush=True)
-                        # Re-login again on the new session
                         print(f"  {phone} re-login after IP rotate...", flush=True)
-                        new_token, new_suid, new_uid = login_with_security_check(session, phone, password, device_id, cfg)
+                        new_token, new_suid, new_uid = login_with_security_check(
+                            session, phone, password, device_id, cfg,
+                            existing_token=token, existing_suid=suid, skip_otp=True,
+                        )
                         if new_token:
                             token, suid = new_token, new_suid or suid
                             print(f"  {C.G}{phone} fresh token after rotate{C.END}", flush=True)
@@ -14525,7 +14532,6 @@ def run_garuda(cfg):
                     f"net {net_color}{net:+.2f}{C.END}",
                     flush=True,
                 )
-                time.sleep(0.35)
             bal = game.get("balance", 0) / 100 if game else 0
             net = bal - start_bal
             net_color = C.G if net >= 0 else C.R
@@ -19620,7 +19626,7 @@ def check_hwid():
         print(f"{C.R}Activation check failed: {e}{C.END}")
         return False
 
-VERSION = "1.0.35"
+VERSION = "1.0.36"
 VERSION_URL = "https://raw.githubusercontent.com/tektekthird-svg/ptallow/main/version.txt"
 UPDATE_URL = "https://raw.githubusercontent.com/tektekthird-svg/ptallow/main/justine_pogi.py"
 EVO_MODULE_URL = "https://raw.githubusercontent.com/tektekthird-svg/ptallow/main/evo_baccarat.py"
