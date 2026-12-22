@@ -192,7 +192,7 @@ def prompt_login_passwords(missing_pw=None, default=None):
 # 20 register + 110 deposit + 50 first-deposit bonus + 50 invite = 230 to merge
 AP_DEPOSIT_AMOUNT = 110
 AP_MERGE_STAKE = 230
-OPTION3_DEPOSIT_AMOUNT = 130
+OPTION3_DEPOSIT_AMOUNT = 110
 RL_GAME_ID = "227"
 RL_MAX_DIFF = 300.0
 RL_TABLE_ID = "g03y1t9vvuhrfytl"
@@ -5821,7 +5821,7 @@ def _read_acc_bal(acc):
     return parse_balance_pesos(bal_txt)
 
 def _wallet_gained_deposit(acc, amount):
-    """True only when this run's 130 actually landed in the wallet."""
+    """True only when this run's selected deposit actually landed in the wallet."""
     pesos = _read_acc_bal(acc)
     if pesos is None:
         return False
@@ -5897,7 +5897,7 @@ def _paymongo_in_flight(acc, amount):
     return False
 
 def _deposit_already_in(acc, amount):
-    """Skip PayMongo when live PT recharge history already has SUCCESS ~130.
+    """Skip PayMongo when live PT recharge history already has the selected deposit.
 
     Re-running option 11/18 after a previous deposit (even if baccarat
     emptied the wallet) must not send a second deposit. Pending is not SUCCESS.
@@ -18416,7 +18416,7 @@ def _tarya_reset_flags(acc):
 
 
 def _tarya_wait_credit(acc, amount, timeout=45):
-    """Wait for this chunk only. Ignores the earlier 130 SUCCESS history."""
+    """Wait for this chunk only. Ignores the earlier Option 3 SUCCESS history."""
     deadline = time.time() + timeout
     pm_ok = False
     while time.time() < deadline:
@@ -18443,7 +18443,7 @@ def _tarya_wait_credit(acc, amount, timeout=45):
 
 
 def ap_tarya_deposit_winner(acc, auto_pay, used_ips, ip_lock, cfg, label="Tarya"):
-    """4 random PayMongo chunks totaling 100. force=True so the earlier 130 does not skip."""
+    """4 random PayMongo chunks totaling 100. force=True so the earlier Option 3 deposit does not skip."""
     chunks = _tarya_chunks()
     phone = acc.get("phone") or ""
     shown = " + ".join(str(x) for x in chunks)
@@ -19543,7 +19543,7 @@ def print_menu():
   {C.G}[0]{C.END} KingLaro Register (HAR-based)
   {C.G}[1]{C.END} Register (manual)
   {C.G}[2]{C.END} CypherLink Auto Register
-  {C.G}[3]{C.END} Deposit 130 → credit → bonus 50 → invite (1 help / 1 invite)
+  {C.G}[3]{C.END} Deposit 110 → credit → bonus 50 → invite (1 help / 1 invite)
   {C.G}[38]{C.END} Deposit 10 → claim bonus (register 20 + first-deposit, no invite)
   {C.G}[4]{C.END} Check + Claim all
   {C.G}[5]{C.END} Mutual Invite (1 help / 1 invite each)
@@ -19620,7 +19620,7 @@ def check_hwid():
         print(f"{C.R}Activation check failed: {e}{C.END}")
         return False
 
-VERSION = "1.0.34"
+VERSION = "1.0.35"
 VERSION_URL = "https://raw.githubusercontent.com/tektekthird-svg/ptallow/main/version.txt"
 UPDATE_URL = "https://raw.githubusercontent.com/tektekthird-svg/ptallow/main/justine_pogi.py"
 EVO_MODULE_URL = "https://raw.githubusercontent.com/tektekthird-svg/ptallow/main/evo_baccarat.py"
