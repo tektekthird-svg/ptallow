@@ -14183,10 +14183,10 @@ def spark_open(session, token, suid, device_id, game_id, client_version, interna
         return None
     device = json.dumps({
         "device_browser": "chrome",
-        "device_browser_version": "156.0.0.0",
+        "device_browser_version": "159.0.0.0",
         "device_os": "Windows",
         "device_os_version": "",
-        "device_user_agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/156.0.0.0 Safari/537.36",
+        "device_user_agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/159.0.0.0 Safari/537.36",
     }, separators=(",", ":"))
     body = {
         "op_token": "Playmate",
@@ -14311,7 +14311,6 @@ def spark_spin(game, bet_cents):
     ws.settimeout(8)
     start = time.time()
     prev_bal = game.get("balance", 0)
-    debug_left = game.get("_debug_spins", 3)
     while time.time() - start < 8:
         try:
             msg = ws.recv()
@@ -14329,15 +14328,18 @@ def spark_spin(game, bet_cents):
                 inner = v
                 break
         inner_nums = {f: v for f, v in _pb_fields(inner) if isinstance(v, int)}
-        if debug_left > 0:
-            print(f"  [debug] {game.get('label','')} outer={nums} inner={inner_nums}")
-            game["_debug_spins"] = debug_left - 1
-        bet = inner_nums.get(3, bet_cents)
+        bet = inner_nums.get(3)
+        if cmd_room == 30108:
+            if bet is None or int(bet) != int(bet_cents):
+                continue
+            bal = inner_nums.get(6)
+        else:
+            bet = bet_cents if bet is None else bet
+            bal = inner_nums.get(12)
+            if bal == prev_bal:
+                continue
         win = inner_nums.get(5, 0)
-        bal = inner_nums.get(12, prev_bal)   # field 12 holds balance on these rooms
-        # Garuda leftover table frames carry a last-win and the old balance.
-        # Wild/Ace settle with a new field-12. Count a spin only when wallet moves.
-        if bal == prev_bal:
+        if bal is None:
             continue
         game["balance"] = bal
         return {"bet": bet, "win": win, "balance": bal}
@@ -14345,7 +14347,7 @@ def spark_spin(game, bet_cents):
 
 
 def garuda_open(session, token, suid, device_id, proxy=None, label=""):
-    return spark_open(session, token, suid, device_id, 10108, "3.1.37", 10, proxy, label)
+    return spark_open(session, token, suid, device_id, 10108, "3.1.56", 12, proxy, label)
 
 
 def garuda_spin(game, bet_cents):
@@ -14357,7 +14359,7 @@ def run_garuda(cfg):
 {C.M}GRAND GARUDA (SparkGame 10108){C.END}
   {C.G}[2]{C.END} Paste phones
   {C.G}[3]{C.END} Load from accounts.txt
-  Same spins and bet on every account, at the same time.
+  Fixed bet 5. Same spin count on every account, up to 32 at once.
 """)
     choice = input(f"{C.Y}Account source [2/3] (2): {C.END}").strip() or "2"
     phones = []
@@ -14381,19 +14383,19 @@ def run_garuda(cfg):
         fill_pass = prompt_login_passwords(missing_pw=len(missing), default=DEFAULT_LOGIN_PW)
     else:
         fill_pass = prompt_login_passwords(missing_pw=0, default=DEFAULT_LOGIN_PW)
+    bet_peso = 5
     try:
         spins = int(input(f"{C.C}Spins (10): {C.END}").strip() or "10")
-        bet_peso = int(input(f"{C.C}Bet pesos (10): {C.END}").strip() or "10")
-        concurrent = int(input(f"{C.C}Concurrent (1-32) ({min(10, len(phones))}): {C.END}").strip() or str(min(10, len(phones))))
+        concurrent = int(input(f"{C.C}Concurrent (1-32) ({min(32, len(phones))}): {C.END}").strip() or str(min(32, len(phones))))
     except Exception:
         print(f"{C.R}Bad number{C.END}")
         return
-    if spins < 1 or bet_peso < 1:
-        print(f"{C.R}Spins and bet must be > 0{C.END}")
+    if spins < 1:
+        print(f"{C.R}Spins must be > 0{C.END}")
         return
     concurrent = max(1, min(32, len(phones), concurrent))
     bet_cents = bet_peso * 100
-    print(f"  {len(phones)} accounts | {spins} spins x {bet_peso} | workers {concurrent}")
+    print(f"  {len(phones)} accounts | {spins} spins x fixed bet {bet_peso} | workers {concurrent}")
     proxies = load_proxies()
     used_ips = set()
     ip_lock = __import__("threading").Lock()
@@ -14501,11 +14503,12 @@ def run_garuda(cfg):
                         time.sleep(0.6)
                         continue
                     print(f"  {C.Y}{phone} reconnect, continue spin {n}/{spins}{C.END}", flush=True)
-                    if not open_table(rotate=True):
-                        break
+                    while not open_table(rotate=True):
+                        print(f"  {C.Y}{phone} reconnect retry in 2s{C.END}", flush=True)
+                        time.sleep(2)
                     misses = 0
                     last_beat = time.time()
-                    if game.get("balance", before) <= before - bet_cents:
+                    if game.get("balance", before) != before:
                         done = n
                         net = (game["balance"] / 100) - start_bal
                         net_color = C.G if net >= 0 else C.R
@@ -14542,29 +14545,20 @@ def run_garuda(cfg):
 
     with ThreadPoolExecutor(max_workers=concurrent) as ex:
         list(ex.map(one, phones))
-    print(f"\n{C.M}GARUDA DONE{C.END}")
-    CAPITAL_PER_SIM = 130.0   # 110 deposit + 20 SIM
+    completed = sum(1 for item in results if item[1] == f"{spins}/{spins}")
+    print(f"\n{C.M}GARUDA DONE | completed {completed}/{len(phones)}{C.END}")
     total_net = 0.0
     total_final = 0.0
-    played = 0
     for item in results:
         phone, status, bal = item[0], item[1], item[2]
         net = item[3] if len(item) > 3 else 0.0
         total_net += net
         total_final += float(bal or 0)
-        played += 1
         net_color = C.G if net >= 0 else C.R
-        profit_vs_capital = float(bal or 0) - CAPITAL_PER_SIM
-        p_color = C.G if profit_vs_capital >= 0 else C.R
-        print(f"  {phone} {status} bal {bal:.2f} net {net_color}{net:+.2f}{C.END} | vs 150 {p_color}{profit_vs_capital:+.2f}{C.END}")
+        print(f"  {phone} {status} bal {bal:.2f} net {net_color}{net:+.2f}{C.END}")
     total_color = C.G if total_net >= 0 else C.R
-    total_capital = played * CAPITAL_PER_SIM
-    total_profit = total_final - total_capital
-    profit_color = C.G if total_profit >= 0 else C.R
     print(f"  {C.BOLD}TOTAL NET (from start bal): {total_color}{total_net:+.2f}{C.END}")
-    print(f"  {C.BOLD}CAPITAL: {played} x {CAPITAL_PER_SIM:.0f} = {total_capital:.2f}{C.END}")
     print(f"  {C.BOLD}TOTAL FINAL: {total_final:.2f}{C.END}")
-    print(f"  {C.BOLD}TOTAL PROFIT: {profit_color}{total_profit:+.2f}{C.END}")
 
 
 def run_wild_showdown(cfg):
@@ -19558,7 +19552,7 @@ def print_menu():
   {C.G}[28]{C.END} Set Proxy / Captcha
   {C.G}[8]{C.END} Exit
   {C.G}[9]{C.END} Baccarat Cross-Bet (2 accounts)
-  {C.G}[10]{C.END} EVO No Commission Baccarat Pyramid (Player/Banker, all-in, Chrome)
+  {C.G}[10]{C.END} Grand Garuda Slots (fixed bet 5, 16-32 accounts)
   {C.G}[33]{C.END} PTGaming Baccarat merge (paste → same flow as [10])
   {C.G}[11]{C.END} Auto Pilot Baccarat (paste → deposit 110 +50 → invite +50 → baccarat → tarya 100)
   {C.G}[29]{C.END} Auto Pilot Roulette (paste → deposit 110 +50 → invite +50 → 1st/2nd/3rd 12)
@@ -19626,7 +19620,7 @@ def check_hwid():
         print(f"{C.R}Activation check failed: {e}{C.END}")
         return False
 
-VERSION = "1.0.33"
+VERSION = "1.0.34"
 VERSION_URL = "https://raw.githubusercontent.com/tektekthird-svg/ptallow/main/version.txt"
 UPDATE_URL = "https://raw.githubusercontent.com/tektekthird-svg/ptallow/main/justine_pogi.py"
 EVO_MODULE_URL = "https://raw.githubusercontent.com/tektekthird-svg/ptallow/main/evo_baccarat.py"
@@ -19934,7 +19928,7 @@ def main():
             elif c == "9":
                 run_baccarat_crossbet(cfg)
             elif c == "10":
-                run_baccarat_merge(cfg, game_engine="evo")
+                run_garuda(cfg)
             elif c == "33":
                 run_pt_baccarat_paste(cfg)
             elif c == "11":
