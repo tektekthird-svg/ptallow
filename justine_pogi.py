@@ -8630,6 +8630,112 @@ def run_deposit_mode(cfg):
 
 
 
+def run_redeposit_mode(cfg):
+    print(f"""
+{C.M}RE-DEPOSIT ONLY{C.END}
+  New deposit even with older deposit history. No bonus. No invite.
+  Manual mode: one QR per account, no regeneration.
+  {C.G}[2]{C.END} Paste accounts (phone or phone|pw)
+  {C.G}[3]{C.END} Load from depo.txt
+""")
+    choice = input(f"{C.Y}Account source [2/3] (2): {C.END}").strip() or "2"
+    lines = []
+    if choice == "2":
+        print(f"{C.C}Paste accounts. Empty line to finish:{C.END}")
+        while True:
+            line = input().strip()
+            if not line:
+                break
+            lines.append(line)
+    else:
+        if not os.path.exists(DEPOT_FILE):
+            print(f"{C.R}depo.txt missing{C.END}")
+            return []
+        with open(DEPOT_FILE, "r", encoding="utf-8") as handle:
+            lines = handle.readlines()
+    pairs = _parse_account_lines(lines)
+    if not pairs:
+        print(f"{C.R}No accounts{C.END}")
+        return []
+    missing_pw = sum(1 for _, password in pairs if not (password or "").strip())
+    fill = prompt_login_passwords(missing_pw=missing_pw, default=last_saved_password() or DEFAULT_LOGIN_PW)
+    pairs = [(phone, password or fill) for phone, password in pairs]
+    try:
+        amount = int(input(f"{C.C}Deposit amount (110): {C.END}").strip() or "110")
+        if amount < 1:
+            raise ValueError("amount")
+        default_w = min(16, len(pairs))
+        workers = int(input(f"{C.C}Concurrent (1-32) [{default_w}]: {C.END}").strip() or str(default_w))
+        workers = max(1, min(32, len(pairs), workers))
+        poll_secs = int(input(f"{C.C}Poll interval seconds (10): {C.END}").strip() or "10")
+        poll_secs = max(5, min(60, poll_secs))
+    except Exception:
+        print(f"{C.R}Bad number{C.END}")
+        return []
+    auto_ans = input(f"{C.C}Auto pay via PayMongo? [Y/n]: {C.END}").strip().lower()
+    auto_pay = auto_ans not in ("n", "no")
+    cfg = cfg or load_config()
+    used_ips = set()
+    ip_lock = threading.Lock()
+    print(f"  {C.G}{len(pairs)} accounts | redeposit {amount} | workers {workers} | auto_pay={auto_pay}{C.END}")
+    print(f"\n{C.M}=== 1) Login ==={C.END}")
+    accounts = ap_login_accounts(pairs, workers, used_ips, ip_lock, cfg)
+    ready = [acc for acc in accounts if acc.get("token") and acc.get("session")]
+    if not ready:
+        print(f"{C.R}No logged-in accounts{C.END}")
+        return []
+
+    for acc in ready:
+        _tarya_reset_flags(acc)
+        _qr_chrome_close(acc)
+        acc.pop("_manual_qr_created", None)
+        acc.pop("_manual_qr_order", None)
+        acc.pop("_qr_path", None)
+        acc["deposit_amount"] = float(amount)
+        pesos = _read_acc_bal(acc)
+        if pesos is None:
+            acc["dep_ok"] = False
+            print(f"  {C.R}{acc['phone']} balance unread; deposit skipped{C.END}")
+            continue
+        acc["start_bal"] = float(pesos)
+        acc["pt_balance"] = float(pesos)
+
+    def one_dep(acc):
+        if acc.get("start_bal") is None:
+            return
+        dep = deposit_qr_rotate(
+            acc, amount, auto_pay=auto_pay, used_ips=used_ips, ip_lock=ip_lock,
+            cfg=cfg, force=True,
+        )
+        acc["dep_ok"] = bool(dep)
+        if dep:
+            _flow_ok(acc["phone"], "pay")
+        else:
+            print(f"  {C.Y}{acc['phone']} redeposit QR/PayMongo failed{C.END}", flush=True)
+
+    print(f"\n{C.M}=== 2) New deposit {amount} ==={C.END}")
+    with ThreadPoolExecutor(max_workers=max(1, min(workers, len(ready)))) as ex:
+        list(ex.map(one_dep, ready))
+    waiting = [acc for acc in ready if acc.get("dep_ok") and not acc.get("deposit_seen") and not acc.get("quota_skip")]
+    if waiting:
+        print(f"\n{C.M}=== 3) Wait new deposit credit ==={C.END}")
+        try:
+            wait_all_deposits(
+                waiting, amount, poll_secs, workers, used_ips, ip_lock, tag="redepo",
+                cfg=cfg, auto_pay=auto_pay,
+            )
+        except KeyboardInterrupt:
+            print(f"\n{C.Y}Re-deposit wait stopped.{C.END}")
+    credited = [acc for acc in ready if acc.get("deposit_seen")]
+    unpaid = [acc for acc in ready if not acc.get("deposit_seen") and not acc.get("quota_skip")]
+    print(f"\n{C.G}=== RE-DEPOSIT DONE === {len(credited)}/{len(ready)} credited{C.END}")
+    for acc in ready:
+        print(f"  {acc['phone']}: {'IN' if acc.get('deposit_seen') else 'pending'} amount={amount}")
+    if unpaid:
+        print(f"  {C.Y}Still unpaid: {', '.join(acc['phone'] for acc in unpaid)}{C.END}")
+    return credited
+
+
 DEPOSIT10_AMOUNT = 10
 
 
@@ -19557,6 +19663,7 @@ def print_menu():
   {C.G}[1]{C.END} Register (manual)
   {C.G}[2]{C.END} CypherLink Auto Register
   {C.G}[3]{C.END} Deposit 110 → credit → bonus 50 → invite (1 help / 1 invite)
+  {C.G}[39]{C.END} Re-Deposit only (new deposit, no bonus/invite)
   {C.G}[38]{C.END} Deposit 10 → claim bonus (register 20 + first-deposit, no invite)
   {C.G}[4]{C.END} Check + Claim all
   {C.G}[5]{C.END} Mutual Invite (1 help / 1 invite each)
@@ -19633,7 +19740,7 @@ def check_hwid():
         print(f"{C.R}Activation check failed: {e}{C.END}")
         return False
 
-VERSION = "1.0.38"
+VERSION = "1.0.39"
 VERSION_URL = "https://raw.githubusercontent.com/tektekthird-svg/ptallow/main/version.txt"
 UPDATE_URL = "https://raw.githubusercontent.com/tektekthird-svg/ptallow/main/justine_pogi.py"
 EVO_MODULE_URL = "https://raw.githubusercontent.com/tektekthird-svg/ptallow/main/evo_baccarat.py"
@@ -19902,6 +20009,8 @@ def main():
                 c = "37"
             if c.lower() in ("dep10", "d10", "deposit10"):
                 c = "38"
+            if c.lower() in ("redepo", "redeposit", "redposit"):
+                c = "39"
             if c == "0":
                 run_kinglaro_register(cfg)
             elif c == "1":
@@ -20002,6 +20111,8 @@ def main():
                 run_ldplayer_register(cfg)
             elif c == "38":
                 run_deposit10_mode(cfg)
+            elif c == "39":
+                run_redeposit_mode(cfg)
             else:
                 print(f"{C.R}Invalid{C.END}")
         except KeyboardInterrupt:
