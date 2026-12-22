@@ -8633,7 +8633,7 @@ def run_deposit_mode(cfg):
 def run_redeposit_mode(cfg):
     print(f"""
 {C.M}RE-DEPOSIT ONLY{C.END}
-  New deposit even with older deposit history. No bonus. No invite.
+  New deposit even with older deposit history. Auto claim after credit. No invite.
   Manual mode: one QR per account, no regeneration.
   {C.G}[2]{C.END} Paste accounts (phone or phone|pw)
   {C.G}[3]{C.END} Load from depo.txt
@@ -8727,10 +8727,17 @@ def run_redeposit_mode(cfg):
         except KeyboardInterrupt:
             print(f"\n{C.Y}Re-deposit wait stopped.{C.END}")
     credited = [acc for acc in ready if acc.get("deposit_seen")]
+    if credited:
+        print(f"\n{C.M}=== 4) Auto claim bonus ==={C.END}")
+        claim_bonus50_all(credited, poll_secs, workers)
     unpaid = [acc for acc in ready if not acc.get("deposit_seen") and not acc.get("quota_skip")]
-    print(f"\n{C.G}=== RE-DEPOSIT DONE === {len(credited)}/{len(ready)} credited{C.END}")
+    claimed = sum(1 for acc in credited if acc.get("claimed"))
+    print(f"\n{C.G}=== RE-DEPOSIT + AUTO CLAIM DONE === {len(credited)}/{len(ready)} credited | {claimed} claimed{C.END}")
     for acc in ready:
-        print(f"  {acc['phone']}: {'IN' if acc.get('deposit_seen') else 'pending'} amount={amount}")
+        print(
+            f"  {acc['phone']}: {'IN' if acc.get('deposit_seen') else 'pending'} "
+            f"amount={amount} bonus={'claimed' if acc.get('claimed') else 'no'}"
+        )
     if unpaid:
         print(f"  {C.Y}Still unpaid: {', '.join(acc['phone'] for acc in unpaid)}{C.END}")
     return credited
@@ -19663,7 +19670,7 @@ def print_menu():
   {C.G}[1]{C.END} Register (manual)
   {C.G}[2]{C.END} CypherLink Auto Register
   {C.G}[3]{C.END} Deposit 110 → credit → bonus 50 → invite (1 help / 1 invite)
-  {C.G}[39]{C.END} Re-Deposit only (new deposit, no bonus/invite)
+  {C.G}[39]{C.END} Re-Deposit + auto claim bonus (no invite)
   {C.G}[38]{C.END} Deposit 10 → claim bonus (register 20 + first-deposit, no invite)
   {C.G}[4]{C.END} Check + Claim all
   {C.G}[5]{C.END} Mutual Invite (1 help / 1 invite each)
@@ -19740,7 +19747,7 @@ def check_hwid():
         print(f"{C.R}Activation check failed: {e}{C.END}")
         return False
 
-VERSION = "1.0.39"
+VERSION = "1.0.40"
 VERSION_URL = "https://raw.githubusercontent.com/tektekthird-svg/ptallow/main/version.txt"
 UPDATE_URL = "https://raw.githubusercontent.com/tektekthird-svg/ptallow/main/justine_pogi.py"
 EVO_MODULE_URL = "https://raw.githubusercontent.com/tektekthird-svg/ptallow/main/evo_baccarat.py"
