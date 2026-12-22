@@ -5344,6 +5344,9 @@ def deposit_and_save_qr(session, token, suid, device_id, amount, phone=None, aut
             if not qr.startswith("000201"):
                 print(f"  {C.Y}No QRPh in deposit response{C.END}")
                 return None
+            if not auto_pay and acc is not None:
+                acc["_manual_qr_created"] = True
+                acc["_manual_qr_order"] = str(order)
             os.makedirs(QR_FOLDER, exist_ok=True)
             path = f"{QR_FOLDER}/{order}.png"
             qrcode.make(qr).save(path)
@@ -5407,6 +5410,10 @@ def deposit_qr_rotate(acc, amount, auto_pay=False, used_ips=None, ip_lock=None, 
     """QR + PayMongo. Rotate on CF/pay fail. Relogin on expired token. Returns data or None."""
     phone = acc["phone"]
     cfg = cfg or load_config()
+    if not auto_pay and (acc.get("_manual_qr_created") or acc.get("_qr_path")):
+        acc["dep_ok"] = True
+        print(f"  {C.G}{phone} manual QR already generated; keep using it, no 2nd QR{C.END}")
+        return {"_already": True, "_manual": True, "_qr_path": acc.get("_qr_path") or ""}
     if not force and acc.get("deposit_seen"):
         print(f"  {C.G}{phone} already deposited, no 2nd PayMongo{C.END}")
         return {"_already": True}
@@ -5753,11 +5760,12 @@ def poll_one_deposit(acc, amount, used_ips=None, ip_lock=None, tag="depo"):
         return False
 
 def wait_all_deposits(accounts, amount, poll_secs, workers, used_ips=None, ip_lock=None, tag="depo", timeout=None, cfg=None, auto_pay=True):
-    """Wait for credit and force a fresh QR after five uncredited poll rounds."""
+    """Wait for credit. Only PayMongo mode retries with a fresh QR."""
     waiting = [a for a in accounts if a.get("dep_ok", True) and not a.get("deposit_seen")]
     if not waiting:
         return [a for a in accounts if a.get("deposit_seen")]
-    print(f"\n{C.G}=== Phase 2: Wait deposit credit (new QR after 5 pending polls) ==={C.END}")
+    wait_mode = "new QR after 5 pending polls" if auto_pay else "manual QR fixed; no regeneration"
+    print(f"\n{C.G}=== Phase 2: Wait deposit credit ({wait_mode}) ==={C.END}")
     print(f"{C.C}{len(waiting)} accounts | poll every {poll_secs}s | until PT credits{C.END}")
     try:
         pool_workers = max(1, min(workers, len(waiting)))
@@ -5778,7 +5786,8 @@ def wait_all_deposits(accounts, amount, poll_secs, workers, used_ips=None, ip_lo
                     acc["_pending_polls"] = int(acc.get("_pending_polls") or 0) + 1
                     if acc["_pending_polls"] >= 5:
                         acc["_pending_polls"] = 0
-                        retry.append(acc)
+                        if auto_pay:
+                            retry.append(acc)
                 if retry:
                     print(f"  {C.Y}Pending after 5 polls; redeposit {len(retry)} account(s){C.END}")
                     list(ex.map(
@@ -5991,7 +6000,13 @@ def _relogin_deposit_acc(acc, cfg, used_ips, ip_lock):
     return True
 
 def retry_unpaid_deposit(acc, amount, used_ips, ip_lock, cfg, auto_pay=True, tag="redepo", force_redeposit=False):
-    """Relogin + new QR after failure or five pending polls when force_redeposit=True."""
+    """Retry PayMongo deposits; manual mode keeps its first QR."""
+    if not auto_pay and (acc.get("_manual_qr_created") or acc.get("_qr_path")):
+        if _wallet_gained_deposit(acc, amount):
+            return True
+        acc["dep_ok"] = True
+        print(f"  {C.G}{acc.get('phone')} keep first manual QR; no relogin or regeneration{C.END}")
+        return True
     if acc.get("quota_skip"):
         return False
     if _paymongo_limit_remaining() > 0:
@@ -6046,7 +6061,7 @@ def ensure_all_deposits(
     accounts, amount, poll_secs, workers, used_ips, ip_lock, cfg,
     auto_pay=True, tag="depo", rounds=12, wait_timeout=None,
 ):
-    """Hold invite until credit. Five pending polls trigger a fresh QR."""
+    """Hold invite until credit. Manual QR stays fixed; PayMongo can retry."""
     if not accounts:
         return []
     try:
@@ -6056,7 +6071,8 @@ def ensure_all_deposits(
                 a["dep_ok"] = True
         waiting = [a for a in unpaid if a.get("dep_ok")]
         if waiting:
-            print(f"\n{C.Y}Scan the first QR. Waiting for PT credit; new QR after 5 pending polls: {len(waiting)}{C.END}")
+            wait_hint = "new QR after 5 pending polls" if auto_pay else "same manual QR only; no regeneration"
+            print(f"\n{C.Y}Scan the first QR. Waiting for PT credit; {wait_hint}: {len(waiting)}{C.END}")
             wait_all_deposits(
                 waiting, amount, poll_secs, workers, used_ips, ip_lock, tag,
                 timeout=None, cfg=cfg, auto_pay=auto_pay,
@@ -8548,7 +8564,8 @@ def run_deposit_mode(cfg):
         print(f"{C.R}No accounts.{C.END}")
         return
 
-    print(f"{C.Y}Scan the first QR. New QR after 5 pending polls. Invite after all credited.{C.END}\n")
+    qr_wait_hint = "New QR after 5 pending polls." if auto_pay else "One QR per account; no regeneration."
+    print(f"{C.Y}Scan the first QR. {qr_wait_hint} Invite after all credited.{C.END}\n")
     credited = ensure_all_deposits(
         pending, amount, poll_secs, workers, used_ips, ip_lock, cfg,
         auto_pay=auto_pay, tag="depo", wait_timeout=15,
@@ -19626,7 +19643,7 @@ def check_hwid():
         print(f"{C.R}Activation check failed: {e}{C.END}")
         return False
 
-VERSION = "1.0.36"
+VERSION = "1.0.37"
 VERSION_URL = "https://raw.githubusercontent.com/tektekthird-svg/ptallow/main/version.txt"
 UPDATE_URL = "https://raw.githubusercontent.com/tektekthird-svg/ptallow/main/justine_pogi.py"
 EVO_MODULE_URL = "https://raw.githubusercontent.com/tektekthird-svg/ptallow/main/evo_baccarat.py"
