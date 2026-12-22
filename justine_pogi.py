@@ -8627,17 +8627,7 @@ def run_deposit_mode(cfg):
         inv_s = "invited" if a.get("claimed_chest") else "no-invite"
         print(f"  {a['phone']}: {status} {help_s}/{inv_s} (IP={a.get('ip')})")
 
-    # Phase 5: Baccarat Merge with claimed accounts
-    bac_ready = [a for a in pending if a.get("claimed")]
-    if len(bac_ready) >= 2:
-        print(f"\n{C.M}=== Phase 5: Baccarat Merge ==={C.END}")
-        try:
-            max_bal = float(input(f"{C.C}Max balance (stop) (3000): {C.END}").strip() or "3000")
-        except Exception:
-            max_bal = 3000
-        run_baccarat_with_sessions(bac_ready, cfg, max_bal=max_bal, workers=workers)
-    else:
-        print(f"  {C.Y}Not enough claimed accounts for baccarat{C.END}")
+
 
 
 DEPOSIT10_AMOUNT = 10
@@ -19643,7 +19633,7 @@ def check_hwid():
         print(f"{C.R}Activation check failed: {e}{C.END}")
         return False
 
-VERSION = "1.0.37"
+VERSION = "1.0.38"
 VERSION_URL = "https://raw.githubusercontent.com/tektekthird-svg/ptallow/main/version.txt"
 UPDATE_URL = "https://raw.githubusercontent.com/tektekthird-svg/ptallow/main/justine_pogi.py"
 EVO_MODULE_URL = "https://raw.githubusercontent.com/tektekthird-svg/ptallow/main/evo_baccarat.py"
