@@ -13145,7 +13145,7 @@ def _form_with_cf_keys(session, path, body, suid, device_id, keys, scene, first_
             return last
     return last
 
-def bind_gcash(session, token, suid, device_id, account_phone, gcash, password=None):
+def bind_gcash(session, token, suid, device_id, account_phone, gcash, password=None, otp_waiter=None, on_event=None):
     """PlaytimeConsole bind:
     1) verify_password (bypasses type-24 OTP on the logged-in number)
     2) check/account/info on 0+gcash
@@ -13153,12 +13153,18 @@ def bind_gcash(session, token, suid, device_id, account_phone, gcash, password=N
     4) add/withdraw/no COMMON_INVISABLE, no OTP in the body
     """
     gcash_0 = normalize_phone(gcash)
+
+    def fail(message):
+        print(f"  {C.R}{message}{C.END}", flush=True)
+        if on_event:
+            on_event({"message": message, "result": "error"})
+
     if not password:
-        print(f"  {C.R}No saved password. Bind needs it to skip first OTP.{C.END}", flush=True)
+        fail("No saved password. Bind needs it to skip account OTP")
         return None
     ok, msg = verify_login_password(session, token, suid, device_id, password)
     if not ok:
-        print(f"  {C.R}Password verify failed: {msg}{C.END}", flush=True)
+        fail("Password verification failed: %s" % msg)
         return None
 
     print(f"  Check {gcash_0}", flush=True)
@@ -13173,10 +13179,10 @@ def bind_gcash(session, token, suid, device_id, account_phone, gcash, password=N
     )
     print(f"  Check: {checked.get('code')} {checked.get('msg')} {checked.get('data')}", flush=True)
     if not _api_ok(checked):
-        print(f"  {C.R}Cannot use {gcash_0}: {checked.get('msg')}{C.END}", flush=True)
+        fail("Cannot use %s: %s" % (gcash_0, checked.get("msg")))
         return None
     if (checked.get("data") or {}).get("bonded_by_other"):
-        print(f"  {C.R}{gcash_0} already used by another account{C.END}", flush=True)
+        fail("GCash %s is already bound to another PTGaming account" % gcash_0)
         return None
 
     print(f"  OTP on GCash {gcash_0} only (type 19). No OTP on account.", flush=True)
@@ -13194,12 +13200,18 @@ def bind_gcash(session, token, suid, device_id, account_phone, gcash, password=N
     )
     print(f"  Bind SMS: {sent.get('code')} {sent.get('msg')}", flush=True)
     if not _api_ok(sent):
+        fail("GCash OTP SMS failed: %s" % (sent.get("msg") or sent.get("code")))
         return None
-    otp = otp_on_phone(gcash_0, "bind", after_timestamp=sent_at)
+    if otp_waiter is None:
+        otp = otp_on_phone(gcash_0, "bind", after_timestamp=sent_at)
+    else:
+        otp = get_latest_otp(gcash_0, after_timestamp=sent_at, max_age_seconds=60, wait_seconds=2)
+        if not otp:
+            otp = otp_waiter(gcash_0)
     if not otp:
-        print(f"  {C.R}No bind OTP{C.END}", flush=True)
+        fail("GCash binding was not completed: no OTP received")
         return None
-    print(f"  Using bind OTP: {otp}", flush=True)
+    print("  Bind OTP received", flush=True)
     verify_body = {
         "token": token,
         "phone": gcash_0,
@@ -13213,6 +13225,7 @@ def bind_gcash(session, token, suid, device_id, account_phone, gcash, password=N
     )
     print(f"  Bind verify: {verified.get('code')} {verified.get('msg')}", flush=True)
     if not _api_ok(verified):
+        fail("GCash OTP verification failed: %s" % (verified.get("msg") or verified.get("code")))
         return None
 
     print(f"  Binding GCash {gcash_0}", flush=True)
@@ -13234,6 +13247,7 @@ def bind_gcash(session, token, suid, device_id, account_phone, gcash, password=N
     data = added.get("data") or {}
     if _api_ok(added) and isinstance(data, dict) and data.get("account_id"):
         return data.get("account_id"), data.get("account_no") or phone_no_zero(gcash_0)
+    fail("GCash binding rejected: %s" % (added.get("msg") or added.get("code")))
     return None
 
 def list_bound_gcash(session, token, suid, device_id):
@@ -19781,7 +19795,7 @@ def check_hwid():
         print(f"{C.R}Activation check failed: {e}{C.END}")
         return False
 
-VERSION = "1.0.41"
+VERSION = "1.0.42"
 VERSION_URL = "https://raw.githubusercontent.com/tektekthird-svg/ptallow/main/version.txt"
 UPDATE_URL = "https://raw.githubusercontent.com/tektekthird-svg/ptallow/main/justine_pogi.py"
 EVO_MODULE_URL = "https://raw.githubusercontent.com/tektekthird-svg/ptallow/main/evo_baccarat.py"
