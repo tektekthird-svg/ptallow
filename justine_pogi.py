@@ -5176,32 +5176,18 @@ def _acc_password(acc):
 
 _recharge_tier_lock = threading.Lock()
 _recharge_tier_cond = threading.Condition(_recharge_tier_lock)
-_recharge_tier_cache = {"at": 0.0, "rows": [], "refreshing": False}
+_recharge_tier_cache = {"at": 0.0, "data": None, "refreshing": False}
 
 
-def _fallback_recharge_tier(amount):
-    """Live FirstRecharge bands (2026-12-08). 110 stays 41/50."""
-    a = int(round(float(amount or 0)))
-    if a < 50:
-        return "40", "10"
-    if a < 100:
-        return "15", "20"
-    if a < 500:
-        return "41", "50"
-    if a < 1000:
-        return "16", "100"
-    if a < 2000:
-        return "18", "100"
-    if a < 5000:
-        return "92", "200"
-    return "41", "50"
-
-
-def _parse_recharge_tiers(data):
+def _recharge_blob(data):
     blob = (data or {}).get("data") or {}
     if isinstance(blob, dict) and isinstance(blob.get("recharge"), dict):
         blob = blob["recharge"]
-    rows = blob.get("config") if isinstance(blob, dict) else None
+    return blob if isinstance(blob, dict) else {}
+
+
+def _parse_recharge_tiers(data):
+    rows = _recharge_blob(data).get("config")
     out = []
     if not isinstance(rows, list):
         return out
@@ -5226,6 +5212,29 @@ def _parse_recharge_tiers(data):
     return out
 
 
+def _parse_recharge_options(data):
+    blob = _recharge_blob(data)
+    options = []
+    for channel in blob.get("recharge_options_channel") or []:
+        if not isinstance(channel, dict):
+            continue
+        identifier = str(channel.get("channel") or channel.get("name") or channel.get("identifier") or "")
+        if identifier.lower() in ("mayaqrph", "qrph", "qr"):
+            options = channel.get("options") or []
+            break
+    if not options:
+        options = (blob.get("options") or {}).get("recharge_options") or []
+    parsed = set()
+    for item in options:
+        try:
+            value = int(float(item.get("amount") or item.get("price") or 0)) if isinstance(item, dict) else int(float(item))
+        except (TypeError, ValueError):
+            continue
+        if value > 0:
+            parsed.add(value)
+    return sorted(parsed)
+
+
 def _recharge_tier_match(rows, amount):
     a = float(amount or 0)
     for lo, hi, cid, back in rows or []:
@@ -5234,45 +5243,59 @@ def _recharge_tier_match(rows, amount):
     return None
 
 
-def _recharge_tier_for_amount(session, token, extra, amount):
-    """config_id + back_bonus for this cash-in. Live /global-config/recharge, 60s cache."""
+def _recharge_config(session, token, extra):
     with _recharge_tier_cond:
-        now = time.time()
-        rows = _recharge_tier_cache["rows"]
-        fresh = bool(rows) and now - float(_recharge_tier_cache["at"] or 0) < 60
-        if fresh:
-            return _recharge_tier_match(rows, amount) or _fallback_recharge_tier(amount)
+        cached = _recharge_tier_cache["data"]
+        if cached is not None and time.time() - float(_recharge_tier_cache["at"] or 0) < 60:
+            return cached
         if _recharge_tier_cache["refreshing"]:
             while _recharge_tier_cache["refreshing"]:
                 _recharge_tier_cond.wait()
-            rows = _recharge_tier_cache["rows"]
-            return _recharge_tier_match(rows, amount) or _fallback_recharge_tier(amount)
+            cached = _recharge_tier_cache["data"]
+            if cached is not None:
+                return cached
+            raise ValueError("PT deposit options are unavailable")
         _recharge_tier_cache["refreshing"] = True
-
-    parsed = []
     try:
-        r = post_signed(
-            session,
-            "/api/v2/global-config/recharge",
-            {"token": token, "api_compat": "1"},
-            extra,
-        )
-        data = {}
-        if r is not None:
-            try:
-                data = r.json() or {}
-            except Exception:
-                data = {}
-        parsed = _parse_recharge_tiers(data)
+        try:
+            response = post_signed(
+                session, "/api/v2/global-config/recharge",
+                {"token": token, "api_compat": "1"}, extra,
+            )
+        except Exception as exc:
+            raise ValueError("Could not read PT deposit options") from exc
+        try:
+            data = response.json() if response is not None else {}
+        except Exception as exc:
+            raise ValueError("PT deposit options returned an invalid response") from exc
+        if data.get("code") not in (200, "200"):
+            raise ValueError("PT deposit options failed: code=%s msg=%s" % (data.get("code"), data.get("msg")))
+        config = {"tiers": _parse_recharge_tiers(data), "options": _parse_recharge_options(data)}
+        if not config["options"]:
+            raise ValueError("PT returned no QRPh deposit amounts")
     finally:
         with _recharge_tier_cond:
-            if parsed:
-                _recharge_tier_cache["rows"] = parsed
-                _recharge_tier_cache["at"] = time.time()
-                rows = parsed
             _recharge_tier_cache["refreshing"] = False
             _recharge_tier_cond.notify_all()
-    return _recharge_tier_match(rows, amount) or _fallback_recharge_tier(amount)
+    with _recharge_tier_cond:
+        _recharge_tier_cache["data"] = config
+        _recharge_tier_cache["at"] = time.time()
+    return config
+
+
+def _recharge_cashin_parameters(session, token, extra, amount):
+    config = _recharge_config(session, token, extra)
+    amount = int(amount)
+    options = config["options"]
+    if amount in options:
+        amount_per, amount_num = amount, 1
+    else:
+        amount_per = next((value for value in reversed(options) if amount % value == 0), None)
+        if amount_per is None:
+            raise ValueError("Deposit amount does not match QRPh increments: %s" % ", ".join(map(str, options)))
+        amount_num = amount // amount_per
+    config_id, back_bonus = _recharge_tier_match(config["tiers"], amount) or ("0", "0")
+    return config_id, back_bonus, amount_per, amount_num
 
 
 def deposit_and_save_qr(session, token, suid, device_id, amount, phone=None, auto_pay=False, acc=None):
@@ -5287,7 +5310,15 @@ def deposit_and_save_qr(session, token, suid, device_id, amount, phone=None, aut
         print(f"  {C.R}{phone or ''} PayMongo limit cooldown ({_paymongo_limit_remaining()}s left), no new QR{C.END}")
         return "payfail_limit"
     extra = {"dudd": device_id, "suid": suid}
-    config_id, back_bonus = _recharge_tier_for_amount(session, token, extra, amount)
+    try:
+        config_id, back_bonus, amount_per, amount_num = _recharge_cashin_parameters(
+            session, token, extra, amount,
+        )
+    except ValueError as exc:
+        if acc is not None:
+            acc["_deposit_error"] = str(exc)
+        print(f"  {C.R}{exc}{C.END}")
+        return "rejected"
     body = {
         "token": token,
         "appPackageName": "com.playmate.playzone",
@@ -5295,8 +5326,8 @@ def deposit_and_save_qr(session, token, suid, device_id, amount, phone=None, aut
         "amount": str(amount),
         "identifier": "mayaqrph",
         "config_id": str(config_id),
-        "amount_per": "10",
-        "amount_num": str(amount // 10),
+        "amount_per": str(amount_per),
+        "amount_num": str(amount_num),
         "back_bonus": str(back_bonus),
         "ratio_to_bonus": "1",
         "platform": "windows_1",
@@ -5399,8 +5430,11 @@ def deposit_and_save_qr(session, token, suid, device_id, amount, phone=None, aut
             if phone:
                 add_to_retoken(phone)
             return "expired"
-        print(f"  {C.R}Deposit failed: code={data.get('code')} msg={data.get('msg')}{C.END}")
-        if data.get("code") == 103029:
+        detail = "PT deposit rejected: code=%s msg=%s" % (data.get("code"), data.get("msg"))
+        if acc is not None:
+            acc["_deposit_error"] = detail
+        print(f"  {C.R}{detail}{C.END}")
+        if data.get("code") in (103012, 103029):
             return "rejected"
     except Exception as e:
         print(f"  {C.R}Deposit error: {e}{C.END}")
@@ -19747,7 +19781,7 @@ def check_hwid():
         print(f"{C.R}Activation check failed: {e}{C.END}")
         return False
 
-VERSION = "1.0.40"
+VERSION = "1.0.41"
 VERSION_URL = "https://raw.githubusercontent.com/tektekthird-svg/ptallow/main/version.txt"
 UPDATE_URL = "https://raw.githubusercontent.com/tektekthird-svg/ptallow/main/justine_pogi.py"
 EVO_MODULE_URL = "https://raw.githubusercontent.com/tektekthird-svg/ptallow/main/evo_baccarat.py"
