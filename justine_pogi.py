@@ -10864,12 +10864,18 @@ def _bac_refresh_pp(accs, metas, old_bals=None, polls=28, delay=1.0, result=None
                 acc["balance"] = acc["_pp_bal"]
 
     def _hall_fill(why=""):
+        pending = []
         for acc in need:
             if _paid(acc) or _lost(acc) or _tied(acc):
                 if acc.get("_pp_bal") is not None:
                     acc["balance"] = acc["_pp_bal"]
-                continue
-            hall = _bac_hall_bal(acc)
+            else:
+                pending.append(acc)
+        if not pending:
+            return
+        with ThreadPoolExecutor(max_workers=max(1, min(8, len(pending)))) as hall_ex:
+            halls = list(hall_ex.map(_bac_hall_bal, pending))
+        for acc, hall in zip(pending, halls):
             if hall is None:
                 if acc.get("_pp_bal") is not None:
                     acc["balance"] = acc["_pp_bal"]
@@ -11383,7 +11389,7 @@ def _bac_synced_round(groups, metas, min_timer=6, wait_s=80, game_id="404", cfg=
             time.sleep(0.12)
         if not result:
             print(f"  {C.Y}no gameresult packet, wallet poll anyway{C.END}")
-        time.sleep(2.0)
+        time.sleep(0.5)
 
     close_all(kill_ws=False)
     return bet_results, fire_groups, opened, result
@@ -19704,7 +19710,7 @@ def check_hwid():
         print(f"{C.R}Activation check failed: {e}{C.END}")
         return False
 
-VERSION = "1.0.45"
+VERSION = "1.0.46"
 VERSION_URL = "https://raw.githubusercontent.com/tektekthird-svg/ptallow/main/version.txt"
 UPDATE_URL = "https://raw.githubusercontent.com/tektekthird-svg/ptallow/main/justine_pogi.py"
 EVO_MODULE_URL = "https://raw.githubusercontent.com/tektekthird-svg/ptallow/main/evo_baccarat.py"
