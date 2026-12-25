@@ -3295,8 +3295,9 @@ def _invite_close_gaps(accounts, act_id, used_ips, ip_lock, cfg, sit=None):
         if a.get("claimed_chest"):
             _iv_ok(a)
     pending_claims = [a for a in live if not a.get("claimed_chest") and a.get("got_help")]
+    claim_attempted = {phone_key(a.get("phone") or "") for a in pending_claims}
     if pending_claims:
-        with ThreadPoolExecutor(max_workers=max(1, min(4, len(pending_claims)))) as ex:
+        with ThreadPoolExecutor(max_workers=max(1, min(8, len(pending_claims)))) as ex:
             futs = {
                 ex.submit(_invite_claim_safe, a, act_id, 8): a
                 for a in pending_claims
@@ -3391,9 +3392,12 @@ def _invite_close_gaps(accounts, act_id, used_ips, ip_lock, cfg, sit=None):
         add_invite_left(a.get("phone"))
         miss.append(a.get("phone"))
     if last_claims:
-        with ThreadPoolExecutor(max_workers=max(1, min(4, len(last_claims)))) as ex:
+        with ThreadPoolExecutor(max_workers=max(1, min(8, len(last_claims)))) as ex:
             futs = {
-                ex.submit(_invite_claim_safe, a, act_id, 6): a
+                ex.submit(
+                    _invite_claim_safe, a, act_id,
+                    2 if phone_key(a.get("phone") or "") in claim_attempted else 6,
+                ): a
                 for a in last_claims
             }
             for fut in as_completed(futs):
@@ -7915,11 +7919,11 @@ def check_and_claim_all(cfg):
 
     fill_pw = prompt_login_passwords(missing_pw=len(phones), default=DEFAULT_LOGIN_PW)
     try:
-        conc_raw = input(f"{C.Y}Concurrent (1-32) [8]: {C.END}").strip() or "8"
+        conc_raw = input(f"{C.Y}Concurrent (1-32) [16]: {C.END}").strip() or "16"
         concurrent = int(conc_raw)
         concurrent = max(1, min(32, concurrent))
     except Exception:
-        concurrent = 8
+        concurrent = 16
 
     print(f"{C.G}{len(phones)} accounts ready | Concurrent: {concurrent} | pw {fill_pw}{C.END}")
     proxy = load_proxy()
@@ -7967,15 +7971,22 @@ def _run_option3_mutual_invite(invite_ready, cfg, used_ips, ip_lock):
     if failed_pairs:
         print(f"  {C.Y}Retry {len(failed_pairs)} pair(s){C.END}")
         time.sleep(1)
+        retry_accounts = []
+        seen_retry = set()
         for a, b in failed_pairs:
             print(f"  retry-claim {a['phone']} <-> {b['phone']}", flush=True)
-            if a.get("claimed_chest") and b.get("claimed_chest"):
-                drop_invite_left(a["phone"], b["phone"])
-                continue
             for s in (a, b):
-                if s.get("got_help") and not s.get("claimed_chest"):
-                    if _invite_claim_safe(s, act_id, 8):
-                        _iv_ok(s)
+                key = phone_key(s.get("phone") or "")
+                if (key not in seen_retry and s.get("got_help") and not s.get("claimed_chest")):
+                    seen_retry.add(key)
+                    retry_accounts.append(s)
+        if retry_accounts:
+            with ThreadPoolExecutor(max_workers=max(1, min(8, len(retry_accounts)))) as ex:
+                claim_results = list(ex.map(lambda s: _invite_claim_safe(s, act_id, 8), retry_accounts))
+            for s, ok in zip(retry_accounts, claim_results):
+                if ok:
+                    _iv_ok(s)
+        for a, b in failed_pairs:
             if a.get("claimed_chest") and b.get("claimed_chest"):
                 _iv_ok(a)
                 _iv_ok(b)
@@ -19693,7 +19704,7 @@ def check_hwid():
         print(f"{C.R}Activation check failed: {e}{C.END}")
         return False
 
-VERSION = "1.0.44"
+VERSION = "1.0.45"
 VERSION_URL = "https://raw.githubusercontent.com/tektekthird-svg/ptallow/main/version.txt"
 UPDATE_URL = "https://raw.githubusercontent.com/tektekthird-svg/ptallow/main/justine_pogi.py"
 EVO_MODULE_URL = "https://raw.githubusercontent.com/tektekthird-svg/ptallow/main/evo_baccarat.py"
