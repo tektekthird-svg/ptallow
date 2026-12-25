@@ -7944,6 +7944,45 @@ def check_and_claim_all(cfg):
 
     print(f"\n{C.B}Total estimated: PHP {total_pesos:.2f}{C.END}")
 
+def _run_option3_mutual_invite(invite_ready, cfg, used_ips, ip_lock):
+    print(f"\n{C.G}=== Phase 4: Mutual invite (1 help / 1 invite each) ==={C.END}")
+    act_id = cfg.get("activity_id", LIVE_ACTIVITY_ID)
+    if len(invite_ready) < 2:
+        print(f"  {C.Y}No accounts ready for invite{C.END}")
+        return
+    act_id = refresh_activity_id(
+        invite_ready[0]["session"], invite_ready[0]["token"],
+        invite_ready[0].get("suid") or "", invite_ready[0]["device_id"], cfg,
+    ) or act_id
+    print(f"{C.Y}Using activity_id: {act_id}{C.END}")
+    n = len(invite_ready)
+    pairs = []
+    for i in range(0, n - 1, 2):
+        pairs.append((invite_ready[i], invite_ready[i + 1]))
+    if n % 2 == 1:
+        leftover = invite_ready[-1]
+        print(f"  {C.Y}{leftover['phone']} sit this invite (odd){C.END}")
+    print(f"{C.Y}{len(pairs)} pair(s){C.END}")
+    failed_pairs = _invite_pair_waves(pairs, act_id, used_ips, ip_lock, cfg, err_tag="Mutual invite error")
+    if failed_pairs:
+        print(f"  {C.Y}Retry {len(failed_pairs)} pair(s){C.END}")
+        time.sleep(1)
+        for a, b in failed_pairs:
+            print(f"  retry-claim {a['phone']} <-> {b['phone']}", flush=True)
+            if a.get("claimed_chest") and b.get("claimed_chest"):
+                drop_invite_left(a["phone"], b["phone"])
+                continue
+            for s in (a, b):
+                if s.get("got_help") and not s.get("claimed_chest"):
+                    if _invite_claim_safe(s, act_id, 8):
+                        _iv_ok(s)
+            if a.get("claimed_chest") and b.get("claimed_chest"):
+                _iv_ok(a)
+                _iv_ok(b)
+                drop_invite_left(a["phone"], b["phone"])
+    _invite_close_gaps(invite_ready, act_id, used_ips, ip_lock, cfg)
+
+
 def mutual_invite(cfg):
     print(f"""
 {C.M}MUTUAL INVITE{C.END}
@@ -7986,8 +8025,6 @@ def mutual_invite(cfg):
     print(f"{C.G}{len(phones)} accounts ready | Concurrent: {concurrent}{C.END}")
     proxies = load_proxies()
     all_acc = {phone_key(a["phone"]): a for a in load_accounts()}
-    act_id = str(cfg.get("activity_id") or LIVE_ACTIVITY_ID)
-    print(f"{C.Y}Using activity_id: {act_id}{C.END}")
     used_ips = set()
     ip_lock = __import__("threading").Lock()
 
@@ -7997,7 +8034,9 @@ def mutual_invite(cfg):
             print(f"  {C.R}No account data for {phone}{C.END}")
             print(f"  Available keys: {list(all_acc.keys())[:10]}")
             return None
-        session, use_proxy, ip = open_pt_session(acc["phone"])
+        session, use_proxy, ip = open_unique_session(
+            acc["phone"], load_proxy(), used_ips, ip_lock, quiet=True,
+        )
         sess = load_session(acc["phone"])
         existing_token = acc.get("token") or (sess.get("token") if sess else None)
         existing_suid = (sess.get("suid") if sess else "") or ""
@@ -8032,114 +8071,7 @@ def mutual_invite(cfg):
             add_invite_left(sessions[0]["phone"])
         return
 
-    s0 = sessions[0]
-    act_id = str(refresh_activity_id(
-        s0["session"], s0["token"], s0.get("suid") or "", s0["device_id"], cfg,
-    ) or act_id)
-    print(f"{C.Y}live activity_id: {act_id}{C.END}")
-
-    amount = cfg.get("deposit_amount", OPTION3_DEPOSIT_AMOUNT)
-    short = []
-    for s in sessions:
-        bal_txt = get_balance(s["session"], s["token"], s["suid"], s["device_id"], phone=s["phone"])
-        if not bal_txt:
-            s["start_bal"] = None
-            print(f"  {C.Y}{s['phone']} start balance unread{C.END}")
-            short.append(s)
-            continue
-        s["start_bal"] = parse_balance_pesos(bal_txt)
-        print(f"  {s['phone']} start balance: {s['start_bal']:.2f}")
-        if s["start_bal"] < amount + 20:
-            short.append(s)
-    if not short:
-        print(f"{C.G}All funded (>=%s). Skip extra %s deposit.{C.END}" % (int(amount) + 20, int(amount)))
-        dep_ans = "n"
-    else:
-        print(f"  {C.Y}Need deposit: {', '.join(s['phone'] for s in short)}{C.END}")
-        dep_ans = input(f"{C.C}Auto deposit {amount} via PayMongo before invite? [y/N]: {C.END}").strip().lower()
-    if dep_ans in ("y", "yes"):
-        print(f"{C.Y}Deposit {len(short)} short → wait all credit → then invite{C.END}")
-
-        def one_dep(s):
-            dep = deposit_qr_rotate(
-                s, amount, auto_pay=True, used_ips=used_ips, ip_lock=ip_lock, cfg=cfg,
-            )
-            s["dep_ok"] = bool(dep)
-            s["deposit_seen"] = False
-            s["claimed"] = False
-            if not dep:
-                print(f"  {C.Y}{s['phone']} QR/PayMongo miss, will relogin/retry{C.END}")
-
-        with ThreadPoolExecutor(max_workers=max(1, min(concurrent, len(short)))) as ex:
-            list(ex.map(one_dep, short))
-        credited = ensure_all_deposits(
-            short, amount, 3, concurrent, used_ips, ip_lock, cfg,
-            auto_pay=True, tag="invdepo", wait_timeout=15,
-        )
-        unpaid = [s for s in short if not s.get("deposit_seen")]
-        if unpaid:
-            print(f"  {C.R}Invite not started. Unpaid still: {', '.join(s['phone'] for s in unpaid)}{C.END}")
-            return
-        claim_bonus50_all(credited, 10, concurrent)
-
-    already = [s for s in sessions if s.get("got_help")]
-    if already:
-        print(f"  {C.Y}already invited, skip: {', '.join(s['phone'] for s in already)}{C.END}")
-        for s in already:
-            drop_invite_left(s["phone"])
-        sessions = [s for s in sessions if not s.get("got_help")]
-        if len(sessions) < 2:
-            print(f"{C.Y}Need 2+ accounts that still need 1 invite{C.END}")
-            if sessions:
-                add_invite_left(sessions[0]["phone"])
-            return
-
-    # Pair sequentially. If odd, last 3 form a triangle (each helps once).
-    pairs = []
-    triangle = None
-    n = len(sessions)
-    if n % 2 == 1 and n >= 3:
-        # Pair first n-3, last 3 = triangle
-        for i in range(0, n - 3, 2):
-            pairs.append((sessions[i], sessions[i + 1]))
-        triangle = sessions[n - 3:]
-        print(f"  {C.Y}Triangle: {triangle[0]['phone']} -> {triangle[1]['phone']} -> {triangle[2]['phone']}{C.END}")
-    else:
-        for i in range(0, n - 1, 2):
-            pairs.append((sessions[i], sessions[i + 1]))
-        if n % 2 == 1:
-            print(f"  {C.Y}{sessions[-1]['phone']} unpaired -> invite_left.txt{C.END}")
-            add_invite_left(sessions[-1]["phone"])
-
-    print(f"{C.Y}{len(pairs)} pair(s){C.END}")
-    failed_pairs = _invite_pair_waves(pairs, act_id, used_ips, ip_lock, cfg, err_tag="Pair error")
-
-    if failed_pairs:
-        print(f"  {C.Y}Retrying {len(failed_pairs)} failed pair(s)...{C.END}")
-        time.sleep(1)
-        for a, b in failed_pairs:
-            print(f"  retry-claim {a['phone']} <-> {b['phone']}", flush=True)
-            if a.get("claimed_chest") and b.get("claimed_chest"):
-                drop_invite_left(a["phone"], b["phone"])
-                continue
-            for s in (a, b):
-                if s.get("got_help") and not s.get("claimed_chest"):
-                    if _invite_claim_safe(s, act_id, 8):
-                        _iv_ok(s)
-            if a.get("claimed_chest") and b.get("claimed_chest"):
-                _iv_ok(a)
-                _iv_ok(b)
-                drop_invite_left(a["phone"], b["phone"])
-
-    if triangle and len(triangle) == 3:
-        a, b, c = triangle
-        print(f"  {C.M}Triangle: {a['phone']} -> {b['phone']} -> {c['phone']} -> {a['phone']}{C.END}")
-        try:
-            do_invite_triangle(a, b, c, act_id, used_ips, ip_lock, cfg)
-        except Exception as e:
-            print(f"  {C.R}triangle error: {e}{C.END}")
-
-    _invite_close_gaps(sessions, act_id, used_ips, ip_lock, cfg)
+    _run_option3_mutual_invite(sessions, cfg, used_ips, ip_lock)
     print(f"{C.G}Mutual invite + claim done{C.END}")
 
 
@@ -8615,41 +8547,7 @@ def run_deposit_mode(cfg):
 
     act_id = cfg.get("activity_id", LIVE_ACTIVITY_ID)
     if do_invite:
-        print(f"\n{C.G}=== Phase 4: Mutual invite (1 help / 1 invite each) ==={C.END}")
-        if len(invite_ready) < 2:
-            print(f"  {C.Y}No accounts ready for invite{C.END}")
-        else:
-            act_id = refresh_activity_id(
-                invite_ready[0]["session"], invite_ready[0]["token"],
-                invite_ready[0].get("suid") or "", invite_ready[0]["device_id"], cfg,
-            ) or act_id
-            print(f"{C.Y}Using activity_id: {act_id}{C.END}")
-            n = len(invite_ready)
-            pairs = []
-            for i in range(0, n - 1, 2):
-                pairs.append((invite_ready[i], invite_ready[i + 1]))
-            if n % 2 == 1:
-                leftover = invite_ready[-1]
-                print(f"  {C.Y}{leftover['phone']} sit this invite (odd){C.END}")
-            print(f"{C.Y}{len(pairs)} pair(s){C.END}")
-            failed_pairs = _invite_pair_waves(pairs, act_id, used_ips, ip_lock, cfg, err_tag="Mutual invite error")
-            if failed_pairs:
-                print(f"  {C.Y}Retry {len(failed_pairs)} pair(s){C.END}")
-                time.sleep(1)
-                for a, b in failed_pairs:
-                    print(f"  retry-claim {a['phone']} <-> {b['phone']}", flush=True)
-                    if a.get("claimed_chest") and b.get("claimed_chest"):
-                        drop_invite_left(a["phone"], b["phone"])
-                        continue
-                    for s in (a, b):
-                        if s.get("got_help") and not s.get("claimed_chest"):
-                            if _invite_claim_safe(s, act_id, 8):
-                                _iv_ok(s)
-                    if a.get("claimed_chest") and b.get("claimed_chest"):
-                        _iv_ok(a)
-                        _iv_ok(b)
-                        drop_invite_left(a["phone"], b["phone"])
-            _invite_close_gaps(invite_ready, act_id, used_ips, ip_lock, cfg)
+        _run_option3_mutual_invite(invite_ready, cfg, used_ips, ip_lock)
     else:
         print(f"\n{C.Y}Skip mutual invite (user chose no).{C.END}")
 
@@ -19795,7 +19693,7 @@ def check_hwid():
         print(f"{C.R}Activation check failed: {e}{C.END}")
         return False
 
-VERSION = "1.0.43"
+VERSION = "1.0.44"
 VERSION_URL = "https://raw.githubusercontent.com/tektekthird-svg/ptallow/main/version.txt"
 UPDATE_URL = "https://raw.githubusercontent.com/tektekthird-svg/ptallow/main/justine_pogi.py"
 EVO_MODULE_URL = "https://raw.githubusercontent.com/tektekthird-svg/ptallow/main/evo_baccarat.py"
