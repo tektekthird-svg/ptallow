@@ -4152,33 +4152,43 @@ def register_one(session, phone, password, device_id, shared_cf_token=None, manu
         "type": "22",
     }
     extra5 = {"dudd": device_id, "suid": suid, "client-version": "2.10.4"}
-    if cf_token:
-        extra5["cf-token"] = cf_token
-        extra5["cf-scene"] = "COMMON_INVISABLE"
-    print(f"  Set password payload: phone={phone_short}, type=22 (no code) cf={'yes' if cf_token else 'NO'}")
-    r5 = post_signed(session, "/api/v2/set/phone/passwd", body5, extra5)
-    try:
-        data5 = r5.json()
-        print(f"  Set password response: {data5}")
-        if data5.get("code") == 200:
-            print(f"  {C.G}Account ready{C.END}")
-            save_account(phone, password, token, user_id, device_id)
-            save_session(phone, session, token, suid, device_id)
-            mark_cypherlink_status(phone, "Success")
-            bno, binb = append_numberkumag(phone)
-            if bno:
-                if binb >= NUMBERKUMAG_BATCH:
-                    print(f"  {C.M}numberkumag.txt  Batch {bno} sealed ({NUMBERKUMAG_BATCH}){C.END}")
-                else:
-                    print(f"  {C.C}numberkumag.txt  Batch {bno} {binb}/{NUMBERKUMAG_BATCH}{C.END}")
-            return True
-        print(f"  {C.Y}Set password: {data5.get('msg')} (token saved, password may be unset){C.END}")
-        save_account(phone, password, token, user_id, device_id)
-        save_session(phone, session, token, suid, device_id)
-        mark_cypherlink_status(phone, "Success")
-        return True
-    except Exception as e:
-        print(f"  {C.R}Set password error: {e}{C.END}")
+    last_password_error = "no response"
+    for password_try in range(3):
+        if password_try:
+            print(f"  {C.Y}Refreshing set-password CF token, attempt {password_try + 1}/3{C.END}")
+            cf_token = get_cf_token_login(WITHDRAW_SITE_KEY, PAGE_URL)
+        if cf_token:
+            extra5["cf-token"] = cf_token
+            extra5["cf-scene"] = "COMMON_INVISABLE"
+        else:
+            extra5.pop("cf-token", None)
+            extra5.pop("cf-scene", None)
+        print(f"  Set password payload: phone={phone_short}, type=22 (no code) cf={'yes' if cf_token else 'NO'}")
+        r5 = post_signed(session, "/api/v2/set/phone/passwd", body5, extra5)
+        try:
+            data5 = r5.json()
+            print(f"  Set password response: {data5}")
+            if data5.get("code") == 200:
+                print(f"  {C.G}Account ready; password confirmed{C.END}")
+                save_account(phone, password, token, user_id, device_id)
+                save_session(phone, session, token, suid, device_id)
+                mark_cypherlink_status(phone, "Success")
+                bno, binb = append_numberkumag(phone)
+                if bno:
+                    if binb >= NUMBERKUMAG_BATCH:
+                        print(f"  {C.M}numberkumag.txt  Batch {bno} sealed ({NUMBERKUMAG_BATCH}){C.END}")
+                    else:
+                        print(f"  {C.C}numberkumag.txt  Batch {bno} {binb}/{NUMBERKUMAG_BATCH}{C.END}")
+                return True
+            last_password_error = str(data5.get("msg") or data5.get("message") or data5)
+        except Exception as e:
+            last_password_error = str(e)
+            print(f"  {C.R}Set password error: {e}{C.END}")
+        if password_try < 2:
+            time.sleep(1)
+    print(f"  {C.R}Password was not confirmed after 3 attempts: {last_password_error}{C.END}")
+    save_session(phone, session, token, suid, device_id)
+    add_to_retoken(phone)
     mark_cypherlink_status(phone, "Failed")
     return False
 
@@ -19699,7 +19709,7 @@ def check_hwid():
         print(f"{C.R}Activation check failed: {e}{C.END}")
         return False
 
-VERSION = "1.0.47"
+VERSION = "1.0.48"
 VERSION_URL = "https://raw.githubusercontent.com/tektekthird-svg/ptallow/main/version.txt"
 UPDATE_URL = "https://raw.githubusercontent.com/tektekthird-svg/ptallow/main/justine_pogi.py"
 EVO_MODULE_URL = "https://raw.githubusercontent.com/tektekthird-svg/ptallow/main/evo_baccarat.py"
