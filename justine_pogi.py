@@ -10821,6 +10821,16 @@ def _bac_hall_bal(acc):
         return None
 
 
+def _bac_reconcile_settled_bets(accs, old_bals, bet_results):
+    for acc in accs or []:
+        phone = acc.get("phone") or ""
+        if phone not in bet_results:
+            continue
+        previous = float(old_bals.get(phone, acc.get("balance") or 0))
+        if abs(float(acc.get("balance") or 0) - previous) > 5:
+            bet_results[phone] = True
+
+
 def _bac_refresh_pp(accs, metas, old_bals=None, polls=28, delay=1.0, result=None):
     """Wait until winner credit, not chip-lock 0. Hall is truth if PP stays 0."""
     need = [a for a in accs if a.get("phone") in metas]
@@ -11332,14 +11342,6 @@ def _bac_synced_round(groups, metas, min_timer=6, wait_s=80, game_id="404", cfg=
                 break
             time.sleep(0.25)
             miss = _wallet_miss()
-
-    for g in fire_groups:
-        locked = [a["phone"] for a in g if bet_results.get(a["phone"])]
-        missed = [a["phone"] for a in g if not bet_results.get(a["phone"])]
-        if locked and missed:
-            print(
-                f"  {C.Y}ONE-SIDE {len(locked)}/{len(g)} locked, missed {', '.join(missed)}{C.END}"
-            )
 
     if any(bet_results.get(a["phone"]) for a in fire_accs) or any(sent.get(a["phone"]) for a in fire_accs):
         print("  [settling] wait gameresult...")
@@ -11917,13 +11919,15 @@ def run_baccarat_merge(cfg, phones=None, workers=None, max_diff=None, extra_acc=
             list(ex.map(fallback_one, involved))
 
         confirmed = sum(1 for v in bet_results.values() if v)
-        if confirmed != len(bet_results):
-            print(f"  {C.Y}locked {confirmed}/{len(bet_results)}{C.END}")
         old_bals = {acc["phone"]: acc["balance"] for acc in involved}
         _bac_refresh_pp(
             involved, metas, old_bals=old_bals, polls=28, delay=1.0,
             result=round_result,
         )
+        _bac_reconcile_settled_bets(involved, old_bals, bet_results)
+        confirmed = sum(1 for v in bet_results.values() if v)
+        if confirmed != len(bet_results):
+            print(f"  {C.Y}locked {confirmed}/{len(bet_results)} after settlement{C.END}")
         moved = []
         stuck = []
         for acc in involved:
@@ -19716,7 +19720,7 @@ def check_hwid():
         print(f"{C.R}Activation check failed: {e}{C.END}")
         return False
 
-VERSION = "1.0.50"
+VERSION = "1.0.51"
 VERSION_URL = "https://raw.githubusercontent.com/tektekthird-svg/ptallow/main/version.txt"
 UPDATE_URL = "https://raw.githubusercontent.com/tektekthird-svg/ptallow/main/justine_pogi.py"
 EVO_MODULE_URL = "https://raw.githubusercontent.com/tektekthird-svg/ptallow/main/evo_baccarat.py"
