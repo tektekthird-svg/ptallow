@@ -19716,7 +19716,7 @@ def check_hwid():
         print(f"{C.R}Activation check failed: {e}{C.END}")
         return False
 
-VERSION = "1.0.49"
+VERSION = "1.0.50"
 VERSION_URL = "https://raw.githubusercontent.com/tektekthird-svg/ptallow/main/version.txt"
 UPDATE_URL = "https://raw.githubusercontent.com/tektekthird-svg/ptallow/main/justine_pogi.py"
 EVO_MODULE_URL = "https://raw.githubusercontent.com/tektekthird-svg/ptallow/main/evo_baccarat.py"
@@ -19784,10 +19784,13 @@ def check_update():
     try:
         r = _BOOT_HTTP.pop("ver", None)
         if isinstance(r, Exception):
-            print(f"  Update check skipped: {r}")
-            return
+            print(f"  Update prefetch failed: {r}; retrying live")
+            r = None
         if r is None:
-            r = requests.get(VERSION_URL, timeout=4)
+            r = requests.get(
+                VERSION_URL + "?t=" + str(int(time.time())), timeout=20,
+                headers={"Cache-Control": "no-cache", "Pragma": "no-cache"},
+            )
         if r.status_code != 200:
             print(f"  Version check failed HTTP {r.status_code}")
             return
@@ -19801,8 +19804,11 @@ def check_update():
         if ans not in ("y", "yes"):
             return
         print(f"  Downloading...")
-        headers = {"User-Agent": "Mozilla/5.0", "Accept": "application/octet-stream"}
-        ur = requests.get(UPDATE_URL, timeout=120, headers=headers, allow_redirects=True)
+        headers = {
+            "User-Agent": "Mozilla/5.0", "Accept": "application/octet-stream",
+            "Cache-Control": "no-cache", "Pragma": "no-cache",
+        }
+        ur = requests.get(UPDATE_URL + "?t=" + str(int(time.time())), timeout=120, headers=headers, allow_redirects=True)
         if ur.status_code != 200:
             print(f"{C.R}Download failed ({ur.status_code}){C.END}")
             return
@@ -19904,7 +19910,10 @@ def set_console_title(title="JUSTINE POGI"):
 def _start_boot_prefetch():
     def grab_ver():
         try:
-            _BOOT_HTTP["ver"] = requests.get(VERSION_URL, timeout=4)
+            _BOOT_HTTP["ver"] = requests.get(
+                VERSION_URL + "?t=" + str(int(time.time())), timeout=12,
+                headers={"Cache-Control": "no-cache", "Pragma": "no-cache"},
+            )
         except Exception as e:
             _BOOT_HTTP["ver"] = e
 
