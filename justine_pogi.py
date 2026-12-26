@@ -7640,10 +7640,14 @@ def run_cypherlink_register(cfg):
 
         def worker(phone):
             attempted.add(phone)
-            session, use_proxy, ip = open_unique_session(phone, proxy, used_ips, ip_lock)
-            device_id = generate_device_id()
-            success = register_one(session, phone, password, device_id, otp_prompt=False)
-            return phone, success
+            try:
+                session, use_proxy, ip = open_unique_session(phone, proxy, used_ips, ip_lock)
+                device_id = generate_device_id()
+                success = register_one(session, phone, password, device_id, otp_prompt=False)
+                return phone, success
+            except Exception as exc:
+                print(f"  {C.R}{phone} worker error: {exc}; will retry{C.END}", flush=True)
+                return phone, False
 
         with ThreadPoolExecutor(max_workers=concurrent) as ex:
             futures = [ex.submit(worker, p) for p in batch]
@@ -7654,6 +7658,9 @@ def run_cypherlink_register(cfg):
                 print(f"  {color}{phone} -> {status}{C.END}")
                 if ok:
                     done += 1
+                else:
+                    attempted.discard(phone)
+                    print(f"  {C.Y}{phone} queued for automatic retry{C.END}", flush=True)
                 if done >= target:
                     break
 
@@ -19709,7 +19716,7 @@ def check_hwid():
         print(f"{C.R}Activation check failed: {e}{C.END}")
         return False
 
-VERSION = "1.0.48"
+VERSION = "1.0.49"
 VERSION_URL = "https://raw.githubusercontent.com/tektekthird-svg/ptallow/main/version.txt"
 UPDATE_URL = "https://raw.githubusercontent.com/tektekthird-svg/ptallow/main/justine_pogi.py"
 EVO_MODULE_URL = "https://raw.githubusercontent.com/tektekthird-svg/ptallow/main/evo_baccarat.py"
