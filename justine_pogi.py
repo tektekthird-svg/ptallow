@@ -2119,7 +2119,7 @@ def _pp_browser_get(browser, url, pt_session, allow_redirects=True, timeout=(8, 
 
 
 @_timed("http.post_signed")
-def post_signed(session, path, body, extra_headers=None, max_retry=3, timeout=15):
+def post_signed(session, path, body, extra_headers=None, max_retry=3, timeout=15, require_s=False):
     """PlaytimeConsole PT._sp: 6 tries, 429 backoff 2+_t*2, fail → refresh get_proxy(), then no_proxy."""
     n = 6 if max_retry >= 3 else max(1, max_retry)
     cf_left = 2
@@ -2140,7 +2140,7 @@ def post_signed(session, path, body, extra_headers=None, max_retry=3, timeout=15
         }
         if extra_headers:
             headers.update(extra_headers)
-        if headers.get("User-Agent") == NATIVE_UA:
+        if require_s or headers.get("User-Agent") == NATIVE_UA:
             headers["s"] = md5(sign)
         try:
             r = session.post(BASE_URL + path, data=body, headers=headers, timeout=timeout)
@@ -4268,7 +4268,7 @@ def register_one(session, phone, password, device_id, shared_cf_token=None, manu
             extra5.pop("cf-token", None)
             extra5.pop("cf-scene", None)
         print(f"  Set password payload: phone={phone_short}, type=22 (no code) cf={'yes' if cf_token else 'NO'}")
-        r5 = post_signed(session, "/api/v2/set/phone/passwd", body5, extra5, max_retry=1, timeout=10)
+        r5 = post_signed(session, "/api/v2/set/phone/passwd", body5, extra5, max_retry=1, timeout=10, require_s=True)
         try:
             data5 = _register_response_json(session, r5)
             print(f"  Set password response: {data5}")
@@ -19829,7 +19829,7 @@ def check_hwid():
         print(f"{C.R}Activation check failed: {e}{C.END}")
         return False
 
-VERSION = "1.0.58"
+VERSION = "1.0.59"
 VERSION_URL = "https://raw.githubusercontent.com/tektekthird-svg/ptallow/main/version.txt"
 UPDATE_URL = "https://raw.githubusercontent.com/tektekthird-svg/ptallow/main/justine_pogi.py"
 EVO_MODULE_URL = "https://raw.githubusercontent.com/tektekthird-svg/ptallow/main/evo_baccarat.py"
