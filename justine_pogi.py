@@ -4211,6 +4211,11 @@ def register_one(session, phone, password, device_id, shared_cf_token=None, manu
         "type": "22",
     }
     r4 = post_signed(session, "/api/v2/sms/verify/short/msg/code", body4, {"dudd": device_id, "suid": suid, "client-version": "2.10.4"}, max_retry=1, timeout=10)
+    if r4 is None:
+        print(f"  {C.Y}Second OTP verify returned no response; trying a fresh route{C.END}")
+        session, _, new_ip = open_unique_session(phone, load_proxy())
+        print(f"  {phone} OTP verify fresh route IP={new_ip}")
+        r4 = post_signed(session, "/api/v2/sms/verify/short/msg/code", body4, {"dudd": device_id, "suid": suid, "client-version": "2.10.4"}, max_retry=1, timeout=8)
     try:
         vdata = _register_response_json(session, r4)
         print(f"  Verify response: {vdata}")
@@ -4221,7 +4226,9 @@ def register_one(session, phone, password, device_id, shared_cf_token=None, manu
                 save_session(phone, session, token, suid, device_id)
             mark_cypherlink_status(phone, "Failed")
             return False
-    except Exception:
+    except Exception as exc:
+        if error_context is not None:
+            error_context["message"] = str(exc)
         print(f"  Verify raw: {r4.text[:200] if r4 else 'No response'}")
         if not defer_persistence:
             save_account(phone, password, token, user_id, device_id)
@@ -19829,7 +19836,7 @@ def check_hwid():
         print(f"{C.R}Activation check failed: {e}{C.END}")
         return False
 
-VERSION = "1.0.59"
+VERSION = "1.0.60"
 VERSION_URL = "https://raw.githubusercontent.com/tektekthird-svg/ptallow/main/version.txt"
 UPDATE_URL = "https://raw.githubusercontent.com/tektekthird-svg/ptallow/main/justine_pogi.py"
 EVO_MODULE_URL = "https://raw.githubusercontent.com/tektekthird-svg/ptallow/main/evo_baccarat.py"
