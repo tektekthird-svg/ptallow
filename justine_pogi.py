@@ -3864,7 +3864,7 @@ def claim_new_account_bonus(session, token, suid, device_id):
     except Exception:
         pass
 
-def register_one(session, phone, password, device_id, shared_cf_token=None, manual_otp=False, otp_waiter=None, otp_prompt=True):
+def register_one(session, phone, password, device_id, shared_cf_token=None, manual_otp=False, otp_waiter=None, otp_prompt=True, after_register=None, error_context=None):
     print(f"  {C.C}Processing {phone}...{C.END}")
     phone = normalize_phone(phone)
     phone_short = phone_no_zero(phone)
@@ -4036,10 +4036,16 @@ def register_one(session, phone, password, device_id, shared_cf_token=None, manu
             suid = data["data"]["user_info"].get("suid", "")
             user_id = data["data"]["user_info"]["user_id"]
             claim_new_account_bonus(session, token, suid, device_id)
+            if after_register is not None:
+                after_register(session, token, suid, device_id)
         else:
+            if error_context is not None:
+                error_context["message"] = str(data.get("msg") or data.get("message") or data)
             print(f"  {C.R}Register failed: {data.get('msg')}{C.END}")
             return False
     except Exception as e:
+        if error_context is not None:
+            error_context["message"] = str(e)
         print(f"  {C.R}Register error: {e}{C.END}")
         return False
 
@@ -4187,6 +4193,8 @@ def register_one(session, phone, password, device_id, shared_cf_token=None, manu
         if password_try < 2:
             time.sleep(1)
     print(f"  {C.R}Password was not confirmed after 3 attempts: {last_password_error}{C.END}")
+    if error_context is not None:
+        error_context["message"] = last_password_error
     save_session(phone, session, token, suid, device_id)
     add_to_retoken(phone)
     mark_cypherlink_status(phone, "Failed")
@@ -19720,7 +19728,7 @@ def check_hwid():
         print(f"{C.R}Activation check failed: {e}{C.END}")
         return False
 
-VERSION = "1.0.51"
+VERSION = "1.0.52"
 VERSION_URL = "https://raw.githubusercontent.com/tektekthird-svg/ptallow/main/version.txt"
 UPDATE_URL = "https://raw.githubusercontent.com/tektekthird-svg/ptallow/main/justine_pogi.py"
 EVO_MODULE_URL = "https://raw.githubusercontent.com/tektekthird-svg/ptallow/main/evo_baccarat.py"
