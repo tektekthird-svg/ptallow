@@ -1734,7 +1734,7 @@ def _release_ip(ip, used_ips=None):
             used_ips.discard(ip)
 
 @_timed("ip.unique_session")
-def open_unique_session(phone, fallback=None, used_ips=None, ip_lock=None, allow_shared=True, probe_site=True, quiet=False, ip_timeout=10, native=False, android_ver=None, sticky_salt=0, overall_timeout=120):
+def open_unique_session(phone, fallback=None, used_ips=None, ip_lock=None, allow_shared=True, probe_site=True, quiet=False, ip_timeout=10, native=False, android_ver=None, sticky_salt=0, overall_timeout=60):
     """Rotate ThorData/PacketStream sticky labels until the exit IP is unique."""
     _announce_pt_proxy()
     proxies = load_proxies()
@@ -2094,25 +2094,25 @@ def _fresh_sticky_on_session(session):
     return True
 
 
-def _pp_browser_get(browser, url, pt_session, allow_redirects=True, timeout=(8, 15)):
-    """Same 6-try sticky/proxy refresh as post_signed. No direct IP — GameLaunch 403s off PH."""
+def _pp_browser_get(browser, url, pt_session, allow_redirects=True, timeout=(6, 12)):
+    """Same sticky/proxy refresh as post_signed. No direct IP — GameLaunch 403s off PH."""
     last = None
-    for _t in range(6):
+    for _t in range(3):
         try:
             r = browser.get(url, allow_redirects=allow_redirects, timeout=timeout)
             if r is not None:
                 return r
         except Exception as e:
             last = e
-            if _sticky_offline_err(e) and _t < 5:
+            if _sticky_offline_err(e) and _t < 2:
                 _fresh_sticky_on_session(pt_session)
                 _fresh_sticky_on_session(browser)
-            elif _t < 5:
+            elif _t < 2:
                 nxt = get_proxy()
                 if nxt:
                     _set_session_proxy(pt_session, nxt)
                     _set_session_proxy(browser, nxt)
-            time.sleep(1)
+            time.sleep(0.25)
     if last:
         raise last
     return None
@@ -3335,7 +3335,7 @@ def _invite_close_gaps(accounts, act_id, used_ips, ip_lock, cfg, sit=None):
                     except Exception as e:
                         print(f"  {C.R}rematch {a['phone']}/{b['phone']}: {e}{C.END}", flush=True)
             if i + wave_n < len(rematch_pairs):
-                time.sleep(1.2)
+                time.sleep(0.2)
 
     holes = [a for a in live if not a.get("claimed_chest") and not a.get("got_help")]
     helpers = [a for a in live if _invite_can_help(a) and a.get("claimed_chest")]
@@ -6741,14 +6741,14 @@ def _claim_invite_chest(host, act_id, level=1, tries=12):
             misses += 1
             if misses >= 3:
                 break
-            time.sleep(1)
+            time.sleep(0.35)
             continue
         misses = 0
         status = str((chest or {}).get("status") or "").upper()
         if _chest_is_claimed(chest) or status == "CLAIMED":
             if _invite_mark_claimed(host):
                 return True
-            time.sleep(1)
+            time.sleep(0.35)
             continue
         full = False
         try:
@@ -6761,9 +6761,9 @@ def _claim_invite_chest(host, act_id, level=1, tries=12):
             try:
                 claim_chest(session, token, suid, did, act_id, level)
             except Exception:
-                time.sleep(1)
+                time.sleep(0.35)
                 continue
-            time.sleep(0.6)
+            time.sleep(0.3)
             try:
                 chest2 = chest_snapshot(session, token, suid, did, level)
             except Exception:
@@ -6772,7 +6772,7 @@ def _claim_invite_chest(host, act_id, level=1, tries=12):
             if _chest_is_claimed(chest2) or st2 == "CLAIMED":
                 if _invite_mark_claimed(host):
                     return True
-        time.sleep(1)
+        time.sleep(0.35)
     return bool(host.get("claimed_chest"))
 
 
@@ -7245,7 +7245,7 @@ def get_jsession_http(session, token, suid, device_id, game_id="404", phone="", 
     if ua == NATIVE_UA:
         extra["User-Agent"] = NATIVE_UA
         extra["client-version"] = NATIVE_CLIENT_VERSION
-    r = post_signed(session, "/api/v2/jili/login", body, extra, max_retry=3, timeout=25)
+    r = post_signed(session, "/api/v2/jili/login", body, extra, max_retry=2, timeout=15)
     if r is None:
         err = str(getattr(session, "_last_net_error", "") or "no response")[:160]
         print(f"  {C.R}{tag} jili/login {err}{C.END}")
@@ -7310,7 +7310,7 @@ def get_jsession_http(session, token, suid, device_id, game_id="404", phone="", 
         time.sleep(0.05 + random.random() * 0.12)
         for b in browsers:
             try:
-                r1 = _pp_browser_get(b, game_url, session, allow_redirects=True, timeout=(8, 15))
+                r1 = _pp_browser_get(b, game_url, session, allow_redirects=True, timeout=(6, 12))
             except Exception as e:
                 last_err = e
                 continue
@@ -7351,9 +7351,9 @@ def get_jsession_http(session, token, suid, device_id, game_id="404", phone="", 
         ws = None
         for attempt in range(2):
             try:
-                r2 = _pp_browser_get(used, launch, session, allow_redirects=False, timeout=(8, 15))
+                r2 = _pp_browser_get(used, launch, session, allow_redirects=False, timeout=(6, 12))
                 if r2 is not None and r2.status_code == 403:
-                    r2 = _pp_browser_get(used, launch, session, allow_redirects=True, timeout=(8, 15))
+                    r2 = _pp_browser_get(used, launch, session, allow_redirects=True, timeout=(6, 12))
             except Exception as e:
                 last_err = e
                 r2 = None
@@ -7421,9 +7421,9 @@ def get_pp_uid(jsession, proxies=None):
             if px is not None and skip_proxy:
                 continue
             if attempt:
-                time.sleep(0.4 + random.random() * 0.6)
+                time.sleep(0.2 + random.random() * 0.3)
             try:
-                r = session.get(url, headers=headers, timeout=(6, 12), proxies=px)
+                r = session.get(url, headers=headers, timeout=(4, 8), proxies=px)
                 body = (r.text or "").strip()
                 if r.status_code != 200 or not body.startswith("{"):
                     last = "HTTP %s non-JSON (%dB)" % (r.status_code, len(body))
@@ -8100,7 +8100,7 @@ def _run_option3_mutual_invite(invite_ready, cfg, used_ips, ip_lock):
     failed_pairs = _invite_pair_waves(pairs, act_id, used_ips, ip_lock, cfg, err_tag="Mutual invite error")
     if failed_pairs:
         print(f"  {C.Y}Retry {len(failed_pairs)} pair(s){C.END}")
-        time.sleep(1)
+        time.sleep(0.2)
         for a, b in failed_pairs:
             print(f"  retry-claim {a['phone']} <-> {b['phone']}", flush=True)
             if a.get("claimed_chest") and b.get("claimed_chest"):
@@ -19006,7 +19006,7 @@ def _invite_pair_waves(pairs, act_id, used_ips, ip_lock, cfg, err_tag="invite"):
                     print(f"  {C.R}{err_tag} {a['phone']}/{b['phone']}: {e}{C.END}", flush=True)
                     failed.append((a, b))
         if i + wave_n < len(pairs):
-            time.sleep(1.2)
+            time.sleep(0.2)
     return failed
 
 
@@ -19837,7 +19837,7 @@ def check_hwid():
         print(f"{C.R}Activation check failed: {e}{C.END}")
         return False
 
-VERSION = "1.0.61"
+VERSION = "1.0.62"
 VERSION_URL = "https://raw.githubusercontent.com/tektekthird-svg/ptallow/main/version.txt"
 UPDATE_URL = "https://raw.githubusercontent.com/tektekthird-svg/ptallow/main/justine_pogi.py"
 EVO_MODULE_URL = "https://raw.githubusercontent.com/tektekthird-svg/ptallow/main/evo_baccarat.py"
