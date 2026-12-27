@@ -3941,6 +3941,13 @@ def claim_new_account_bonus(session, token, suid, device_id):
     except Exception:
         pass
 
+def _register_response_json(session, response):
+    if response is None:
+        detail = str(getattr(session, "_last_net_error", "") or "PT request returned no response")
+        raise RuntimeError(detail)
+    return response.json()
+
+
 def register_one(session, phone, password, device_id, shared_cf_token=None, manual_otp=False, otp_waiter=None, otp_prompt=True, after_register=None, error_context=None, defer_persistence=False):
     print(f"  {C.C}Processing {phone}...{C.END}")
     phone = normalize_phone(phone)
@@ -4046,7 +4053,7 @@ def register_one(session, phone, password, device_id, shared_cf_token=None, manu
         otp1 = ask_otp_manual(phone, "FIRST")
     else:
         print(f"  {C.Y}Waiting for OTP...{C.END}")
-        otp1 = get_latest_otp(phone, after_timestamp=send_time - 2000, max_age_seconds=90, wait_seconds=70)
+        otp1 = get_latest_otp(phone, after_timestamp=send_time - 2000, max_age_seconds=90, wait_seconds=30)
         for n in range(1, 3):
             if otp1:
                 break
@@ -4054,7 +4061,7 @@ def register_one(session, phone, password, device_id, shared_cf_token=None, manu
                 break
             send_time = int(time.time() * 1000)
             print(f"  {C.Y}Waiting OTP after resend {n}/2...{C.END}")
-            otp1 = get_latest_otp(phone, after_timestamp=send_time - 2000, max_age_seconds=90, wait_seconds=50)
+            otp1 = get_latest_otp(phone, after_timestamp=send_time - 2000, max_age_seconds=90, wait_seconds=25)
         if not otp1 and otp_prompt:
             otp1 = input(f"  {C.Y}>>> Enter FIRST OTP for {phone}: {C.END}").strip()
         if otp1:
@@ -4103,11 +4110,16 @@ def register_one(session, phone, password, device_id, shared_cf_token=None, manu
     if reg_cf:
         extra2["cf-token"] = reg_cf
     r2 = post_signed(session, "/api/v2/player/sign-in", body2, extra2, max_retry=2, timeout=10)
+    if r2 is None:
+        print(f"  {C.Y}Registration sign-in returned no response; trying a fresh route{C.END}")
+        session, _, new_ip = open_unique_session(phone, load_proxy())
+        print(f"  {phone} fresh route IP={new_ip}")
+        r2 = post_signed(session, "/api/v2/player/sign-in", body2, extra2, max_retry=1, timeout=8)
 
     token = suid = None
     user_id = None
     try:
-        data = r2.json()
+        data = _register_response_json(session, r2)
         if data.get("code") == 200:
             token = data["data"]["token"]
             suid = data["data"]["user_info"].get("suid", "")
@@ -4145,8 +4157,9 @@ def register_one(session, phone, password, device_id, shared_cf_token=None, manu
     send_time2 = int(time.time() * 1000)
     r3 = post_signed(session, "/api/v2/sms/send/short/msg", body3, extra3)
     try:
-        print(f"  Second OTP send: {r3.json()}")
-        if r3.json().get("code") not in (200, "200"):
+        second_send = _register_response_json(session, r3)
+        print(f"  Second OTP send: {second_send}")
+        if second_send.get("code") not in (200, "200"):
             print(f"  {C.R}Second OTP was not sent{C.END}")
             if not defer_persistence:
                 save_account(phone, password, token, user_id, device_id)
@@ -4165,7 +4178,7 @@ def register_one(session, phone, password, device_id, shared_cf_token=None, manu
         otp2 = ask_otp_manual(phone, "SECOND")
     else:
         print(f"  {C.Y}Waiting for second OTP for {phone}...{C.END}")
-        otp2 = get_latest_otp(phone, after_timestamp=send_time2 - 2000, exclude_otp=otp1, max_age_seconds=90, wait_seconds=70)
+        otp2 = get_latest_otp(phone, after_timestamp=send_time2 - 2000, exclude_otp=otp1, max_age_seconds=90, wait_seconds=30)
         for n in range(1, 3):
             if otp2:
                 break
@@ -4175,7 +4188,7 @@ def register_one(session, phone, password, device_id, shared_cf_token=None, manu
             print(f"  {C.Y}Waiting OTP2 after resend {n}/2...{C.END}")
             otp2 = get_latest_otp(
                 phone, after_timestamp=send_time2 - 2000, exclude_otp=otp1,
-                max_age_seconds=90, wait_seconds=50,
+                max_age_seconds=90, wait_seconds=25,
             )
         if not otp2 and otp_prompt:
             otp2 = input(f"  {C.Y}>>> Enter SECOND OTP for {phone}: {C.END}").strip()
@@ -4199,7 +4212,7 @@ def register_one(session, phone, password, device_id, shared_cf_token=None, manu
     }
     r4 = post_signed(session, "/api/v2/sms/verify/short/msg/code", body4, {"dudd": device_id, "suid": suid, "client-version": "2.10.4"}, max_retry=1, timeout=10)
     try:
-        vdata = r4.json()
+        vdata = _register_response_json(session, r4)
         print(f"  Verify response: {vdata}")
         if vdata.get("code") not in (200, "200"):
             print(f"  {C.R}Verify failed{C.END}")
@@ -4257,7 +4270,7 @@ def register_one(session, phone, password, device_id, shared_cf_token=None, manu
         print(f"  Set password payload: phone={phone_short}, type=22 (no code) cf={'yes' if cf_token else 'NO'}")
         r5 = post_signed(session, "/api/v2/set/phone/passwd", body5, extra5, max_retry=1, timeout=10)
         try:
-            data5 = r5.json()
+            data5 = _register_response_json(session, r5)
             print(f"  Set password response: {data5}")
             if data5.get("code") == 200:
                 print(f"  {C.G}Account ready; password confirmed{C.END}")
@@ -19816,7 +19829,7 @@ def check_hwid():
         print(f"{C.R}Activation check failed: {e}{C.END}")
         return False
 
-VERSION = "1.0.57"
+VERSION = "1.0.58"
 VERSION_URL = "https://raw.githubusercontent.com/tektekthird-svg/ptallow/main/version.txt"
 UPDATE_URL = "https://raw.githubusercontent.com/tektekthird-svg/ptallow/main/justine_pogi.py"
 EVO_MODULE_URL = "https://raw.githubusercontent.com/tektekthird-svg/ptallow/main/evo_baccarat.py"
