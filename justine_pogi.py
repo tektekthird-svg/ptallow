@@ -3493,6 +3493,82 @@ def remove_expired_from_accounts(phone):
         f.writelines(lines)
     print(f"  {C.Y}Removed expired token for {phone} from accounts.txt{C.END}")
 
+_CYPHER_PROCESS_CACHE = {"at": 0.0, "dir": ""}
+_CYPHER_DB_CACHE = {"at": 0.0, "path": CYPHER_DB}
+
+
+def _cypher_process_dir():
+    if os.name != "nt":
+        return ""
+    now = time.monotonic()
+    if now - _CYPHER_PROCESS_CACHE["at"] < 30:
+        return _CYPHER_PROCESS_CACHE["dir"]
+    _CYPHER_PROCESS_CACHE["at"] = now
+    try:
+        output = subprocess.check_output(
+            [
+                "powershell.exe", "-NoProfile", "-Command",
+                "(Get-Process -Name CypherLink -ErrorAction SilentlyContinue | Select-Object -First 1 -ExpandProperty Path)",
+            ],
+            text=True, timeout=4, stderr=subprocess.DEVNULL,
+        ).strip()
+        _CYPHER_PROCESS_CACHE["dir"] = os.path.dirname(output) if output else ""
+    except Exception:
+        _CYPHER_PROCESS_CACHE["dir"] = ""
+    return _CYPHER_PROCESS_CACHE["dir"]
+
+
+def cypher_db_path():
+    now = time.monotonic()
+    if now - _CYPHER_DB_CACHE["at"] < 30:
+        return _CYPHER_DB_CACHE["path"]
+    process_dir = _cypher_process_dir()
+    candidates = [
+        os.path.join(process_dir, "phone_data.db") if process_dir else "",
+        CYPHER_DB,
+        os.path.expanduser(r"~\Desktop\cypherlink\Client\phone_data.db"),
+    ]
+    selected = CYPHER_DB
+    for candidate in candidates:
+        if candidate and os.path.isfile(candidate):
+            selected = candidate
+            break
+    _CYPHER_DB_CACHE.update({"at": now, "path": selected})
+    return selected
+
+
+def ensure_cypherlink_ready():
+    settings_path = os.path.join(os.path.dirname(CYPHER_DB), "app_settings.json")
+    try:
+        with open(settings_path, "r", encoding="utf-8") as handle:
+            settings = json.load(handle)
+        if settings.get("relay_auto_reconnect") is not True:
+            settings["relay_auto_reconnect"] = True
+            temporary = settings_path + ".tmp"
+            with open(temporary, "w", encoding="utf-8") as handle:
+                json.dump(settings, handle, indent=2)
+            os.replace(temporary, settings_path)
+    except Exception as exc:
+        print(f"  {C.Y}CypherLink auto-reconnect setting: {exc}{C.END}")
+    if not _cypher_process_dir():
+        candidates = [
+            os.path.join(os.path.dirname(CYPHER_DB), "CypherLink.exe"),
+            os.path.expanduser(r"~\Desktop\cypherlink\Client\CypherLink.exe"),
+        ]
+        for candidate in candidates:
+            if os.path.isfile(candidate):
+                try:
+                    os.startfile(candidate)
+                    print(f"  {C.G}CypherLink started{C.END}")
+                    break
+                except Exception as exc:
+                    print(f"  {C.Y}CypherLink launch failed: {exc}{C.END}")
+    db = cypher_db_path()
+    print(f"  {C.G}CypherLink DB: {db}{C.END}")
+    print(f"  {C.G}CypherLink auto-reconnect enabled{C.END}")
+    return db
+
+
 def get_latest_otp(phone, after_timestamp=None, exclude_otp=None, max_age_seconds=45, wait_seconds=40):
     phone_short = phone.lstrip("0")
     start = time.monotonic()
@@ -3502,7 +3578,7 @@ def get_latest_otp(phone, after_timestamp=None, exclude_otp=None, max_age_second
         while time.monotonic() - start < wait_seconds:
             try:
                 if conn is None:
-                    conn = sqlite3.connect(CYPHER_DB)
+                    conn = sqlite3.connect(cypher_db_path())
                 sql = """
                     SELECT body, timestamp_ms FROM messages
                     WHERE (phone LIKE ? OR phone LIKE ?)
@@ -3558,18 +3634,19 @@ def ask_otp_manual(phone, label):
 
 def get_cypherlink_phones():
     try:
-        conn = sqlite3.connect(CYPHER_DB)
+        conn = sqlite3.connect(cypher_db_path())
         c = conn.cursor()
         c.execute("SELECT phone FROM phones WHERE phone NOT LIKE 'No SIM' AND phone != '' AND (status IS NULL OR status != 'Success')")
         phones = [r[0] for r in c.fetchall() if r[0]]
         conn.close()
         return phones
-    except Exception:
+    except Exception as exc:
+        print(f"  {C.R}CypherLink DB error: {exc}{C.END}")
         return []
 
 def mark_cypherlink_status(phone, status="Success"):
     try:
-        conn = sqlite3.connect(CYPHER_DB)
+        conn = sqlite3.connect(cypher_db_path())
         c = conn.cursor()
         phone_short = phone.lstrip("0")
         c.execute("""
@@ -7628,6 +7705,7 @@ def run_cypherlink_register(cfg):
         return
 
     password = input(f"{C.C}Password for all (Enter = auto): {C.END}").strip() or generate_password()
+    ensure_cypherlink_ready()
     proxy = load_proxy()
     done = 0
     attempted = set()
@@ -19738,7 +19816,7 @@ def check_hwid():
         print(f"{C.R}Activation check failed: {e}{C.END}")
         return False
 
-VERSION = "1.0.56"
+VERSION = "1.0.57"
 VERSION_URL = "https://raw.githubusercontent.com/tektekthird-svg/ptallow/main/version.txt"
 UPDATE_URL = "https://raw.githubusercontent.com/tektekthird-svg/ptallow/main/justine_pogi.py"
 EVO_MODULE_URL = "https://raw.githubusercontent.com/tektekthird-svg/ptallow/main/evo_baccarat.py"
