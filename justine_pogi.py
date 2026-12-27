@@ -421,6 +421,7 @@ _paymongo_local = threading.local()
 _hwid_cache = ""
 _BOOT_HTTP = {}
 _workers_cfg_lock = __import__("threading").Lock()
+_workers_cfg_fetch_lock = __import__("threading").Lock()
 _workers_cfg_cache = {"ts": 0.0, "data": None}
 _quota_lock = __import__("threading").Lock()
 _quota_reserved = 0
@@ -780,7 +781,7 @@ def _tracker_post(url, payload=None, timeout=None, json=None):
     raise last
 
 
-def fetch_workers_cfg(force=False):
+def _fetch_workers_cfg(force=False):
     now = time.time()
     with _workers_cfg_lock:
         cached = _workers_cfg_cache.get("data")
@@ -794,20 +795,38 @@ def fetch_workers_cfg(force=False):
     lan_hit = [None]
     gh_hit = [None]
 
+    def probe_candidates(candidates, remember=False):
+        candidates = [url for url in candidates if url]
+        if not candidates:
+            return None
+        ex = ThreadPoolExecutor(max_workers=min(8, len(candidates)))
+        futures = {
+            ex.submit(_tracker_get, url + "/api/workers.json", timeout=_tracker_timeout_for(url)): url
+            for url in candidates
+        }
+        try:
+            for future in as_completed(futures):
+                url = futures[future]
+                try:
+                    live = future.result()
+                    if live.status_code == 200:
+                        hit = take(live.json())
+                        if hit:
+                            if not str(hit.get("tracker_url") or "").strip():
+                                hit["tracker_url"] = url
+                            if remember:
+                                _remember_working_tracker(url)
+                            for pending in futures:
+                                pending.cancel()
+                            return hit
+                except Exception:
+                    pass
+            return None
+        finally:
+            ex.shutdown(wait=False, cancel_futures=True)
+
     def try_lan():
-        for url in _tracker_url_candidates(include_scan=True):
-            try:
-                live = _tracker_get(url + "/api/workers.json", timeout=_tracker_timeout_for(url))
-                if live.status_code == 200:
-                    hit = take(live.json())
-                    if hit:
-                        if not str(hit.get("tracker_url") or "").strip():
-                            hit["tracker_url"] = url
-                        _remember_working_tracker(url)
-                        lan_hit[0] = hit
-                        return
-            except Exception:
-                pass
+        lan_hit[0] = probe_candidates(_tracker_url_candidates(include_scan=True), remember=True)
 
     def try_gh():
         try:
@@ -837,22 +856,28 @@ def fetch_workers_cfg(force=False):
                     alt = alt.strip().rstrip("/")
                     if alt not in candidates:
                         candidates.append(alt)
-            for url in [u for u in candidates if u]:
-                try:
-                    live = _tracker_get(url + "/api/workers.json", timeout=_tracker_timeout_for(url))
-                    if live.status_code == 200:
-                        hit = take(live.json())
-                        if hit:
-                            data = hit
-                            break
-                except Exception:
-                    pass
+            data = probe_candidates(candidates) or data
     if not isinstance(data, dict):
         data = cached if isinstance(cached, dict) else {"workers": {}, "default_daily_limit": None}
     with _workers_cfg_lock:
         _workers_cfg_cache["ts"] = now
         _workers_cfg_cache["data"] = data
     return data
+
+
+def fetch_workers_cfg(force=False):
+    now = time.time()
+    with _workers_cfg_lock:
+        cached = _workers_cfg_cache.get("data")
+        if not force and cached is not None and now - float(_workers_cfg_cache.get("ts") or 0) < 20:
+            return cached
+    with _workers_cfg_fetch_lock:
+        now = time.time()
+        with _workers_cfg_lock:
+            cached = _workers_cfg_cache.get("data")
+            if not force and cached is not None and now - float(_workers_cfg_cache.get("ts") or 0) < 20:
+                return cached
+        return _fetch_workers_cfg(force=force)
 
 
 def worker_profile(cfg=None):
@@ -19820,7 +19845,7 @@ def check_hwid():
         print(f"{C.R}Activation check failed: {e}{C.END}")
         return False
 
-VERSION = "1.0.64"
+VERSION = "1.0.65"
 VERSION_URL = "https://raw.githubusercontent.com/tektekthird-svg/ptallow/main/version.txt"
 UPDATE_URL = "https://raw.githubusercontent.com/tektekthird-svg/ptallow/main/justine_pogi.py"
 EVO_MODULE_URL = "https://raw.githubusercontent.com/tektekthird-svg/ptallow/main/evo_baccarat.py"
@@ -20056,8 +20081,9 @@ def main():
         get_hwid()
     except Exception:
         pass
+    boot_deadline = time.monotonic() + 6
     for t in boot_threads:
-        t.join(6)
+        t.join(max(0, boot_deadline - time.monotonic()))
     check_update()
     if not check_hwid():
         input("Press Enter to exit...")
