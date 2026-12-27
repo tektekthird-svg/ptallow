@@ -360,9 +360,9 @@ _proxy_lock = __import__("threading").Lock()
 
 
 class _PpLaunchGate:
-    """3 GameLaunchs max across ALL JUSTINE windows. Stops 4-terminal 403 storms."""
+    """Named cross-process semaphore for registration and game-launch limits."""
 
-    def __init__(self, n=3):
+    def __init__(self, n=3, name="Local\\JustinePPLaunch3"):
         self.local = threading.BoundedSemaphore(n)
         self.h = None
         self._use_local = True
@@ -377,7 +377,7 @@ class _PpLaunchGate:
             create = k32.CreateSemaphoreW
             create.argtypes = [ctypes.c_void_p, ctypes.c_long, ctypes.c_long, ctypes.c_wchar_p]
             create.restype = ctypes.c_void_p
-            self.h = create(None, n, n, "Local\\JustinePPLaunch3")
+            self.h = create(None, n, n, name)
         except Exception:
             self.h = None
 
@@ -402,6 +402,7 @@ class _PpLaunchGate:
 
 
 _pp_launch_gate = _PpLaunchGate(3)
+_pp_game_launch_gate = _PpLaunchGate(8, "Local\\JustinePPLaunch8")
 _account_file_lock = __import__("threading").RLock()
 _accounts_json_cache = {"mtime_ns": None, "data": None}
 _ap_print_lock = __import__("threading").RLock()
@@ -7306,7 +7307,7 @@ def get_jsession_http(session, token, suid, device_id, game_id="404", phone="", 
     launch = None
     last_err = None
     used = None
-    with _pp_launch_gate:
+    with _pp_game_launch_gate:
         time.sleep(0.05 + random.random() * 0.12)
         for b in browsers:
             try:
@@ -7411,7 +7412,7 @@ def get_pp_uid(jsession, proxies=None):
     )
     headers = _pp_json_headers()
     last = None
-    routes = [proxies, proxies, proxies, None] if proxies else [None, None, None]
+    routes = [None, proxies, proxies, None] if proxies else [None, None, None]
     skip_proxy = False
     session = requests.Session()
     session.trust_env = False
@@ -10114,11 +10115,11 @@ def connect_one_game(acc, game_id, cfg=None, force_new_ip=False, round_tag="", u
     def finish(session, px, meta):
         meta["proxy"] = px if px is not None else (session.proxies or None)
         try:
-            if meta.get("game_id") != "4001":
-                set_commission_mode(meta["jsession"], meta.get("proxy"))
-            uid, _ = get_pp_uid(meta["jsession"], meta.get("proxy"))
+            uid, nocomm = get_pp_uid(meta["jsession"], meta.get("proxy"))
             if uid:
                 meta["u_id"] = uid
+            if meta.get("game_id") != "4001" and nocomm is not False:
+                set_commission_mode(meta["jsession"], meta.get("proxy"))
         except Exception:
             pass
         acc["session"] = session
@@ -10131,7 +10132,7 @@ def connect_one_game(acc, game_id, cfg=None, force_new_ip=False, round_tag="", u
         return phone, meta
 
     def routes():
-        base = acc.get("proxy") or get_proxy()
+        base = acc.get("proxy") or proxy or get_proxy()
         live = acc.get("session")
         android_ver = acc.get("device_version") or None
         if live is not None and not force_new_ip:
@@ -11975,7 +11976,7 @@ def run_baccarat_merge(cfg, phones=None, workers=None, max_diff=None, extra_acc=
                 print(f"  hold {len(metas)}/{len(involved)}, retry {len(missed)}")
                 time.sleep(0.8)
             tag = str(round_num) if fill == 0 else "%sr%s" % (round_num, fill)
-            with ThreadPoolExecutor(max_workers=min(4, len(missed))) as ex:
+            with ThreadPoolExecutor(max_workers=min(workers, len(missed))) as ex:
                 futs = {
                     ex.submit(
                         connect_one_game, acc, game_id, cfg, fill > 0, tag,
@@ -19819,7 +19820,7 @@ def check_hwid():
         print(f"{C.R}Activation check failed: {e}{C.END}")
         return False
 
-VERSION = "1.0.63"
+VERSION = "1.0.64"
 VERSION_URL = "https://raw.githubusercontent.com/tektekthird-svg/ptallow/main/version.txt"
 UPDATE_URL = "https://raw.githubusercontent.com/tektekthird-svg/ptallow/main/justine_pogi.py"
 EVO_MODULE_URL = "https://raw.githubusercontent.com/tektekthird-svg/ptallow/main/evo_baccarat.py"
