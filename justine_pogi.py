@@ -19775,27 +19775,9 @@ def print_menu():
   {C.G}[29]{C.END} Auto Pilot Roulette (paste → deposit 110 +50 → invite +50 → 1st/2nd/3rd 12)
   {C.G}[30]{C.END} Roulette Pyramid (all-in 1st/2nd/3rd 12, max diff 300)
   {C.G}[26]{C.END} LDPlayer Auto Login (paste → clones 1-8 → Android Chrome)
-  {C.G}[37]{C.END} LDPlayer Register (kDeviceId + OTP register_one + loginHallServer)
-  {C.G}[12]{C.END} Turnover Clear (Golden Empire)
-  {C.G}[13]{C.END} Grand Garuda (SparkGame 10108)
-  {C.G}[14]{C.END} Wild Bounty Showdown (SparkGame 10112)
-  {C.G}[15]{C.END} Royal Ace (SparkGame 10109)
   {C.G}[16]{C.END} Coin Toss Pyramid (4 coins, 2/4/8/16/32)
   {C.G}[17]{C.END} Claim 50 next day (bet 250 yesterday, from 10am)
   {C.G}[18]{C.END} Auto Pilot (paste → deposit 110 +50 → invite +50 → coin toss)
-  {C.G}[19]{C.END} Extract balances (may laman → has_balance.txt)
-  {C.G}[20]{C.END} JDB Dice (PlaytimeConsole)
-  {C.G}[21]{C.END} Refresh Balances (#24) auto-relogin, 96 threads
-  {C.G}[22]{C.END} Auto Ampao 10AM (#6) 9:15 in/out, 9:30 relogin
-  {C.G}[23]{C.END} Tongits Go (JILI 199) auto play — dump/chow/fight reader
-  {C.G}[24]{C.END} GCash Withdraw
-  {C.G}[31]{C.END} Check withdraw history (paste 100-200, success / pending)
-  {C.G}[32]{C.END} Tarya 100 (4 random deposits 10-40, paste / merge_left / winner)
-  {C.G}[25]{C.END} HeroSMS Register (order PlayTime OTP, PH numbers)
-  {C.G}[27]{C.END} Test Download App +10 (fetch + try claim)
-  {C.G}[34]{C.END} IM Keno (Inspired) — bet 0.25, quick pick, N plays / account
-  {C.G}[35]{C.END} Limbo (JILI 235) — bet + target odds, N plays, concurrent
-  {C.G}[36]{C.END} Four Slots (GE + Garuda + Wild Bounty + Royal Ace) — 5 spins each, ₱1
 
 """)
 
@@ -19837,7 +19819,7 @@ def check_hwid():
         print(f"{C.R}Activation check failed: {e}{C.END}")
         return False
 
-VERSION = "1.0.62"
+VERSION = "1.0.63"
 VERSION_URL = "https://raw.githubusercontent.com/tektekthird-svg/ptallow/main/version.txt"
 UPDATE_URL = "https://raw.githubusercontent.com/tektekthird-svg/ptallow/main/justine_pogi.py"
 EVO_MODULE_URL = "https://raw.githubusercontent.com/tektekthird-svg/ptallow/main/evo_baccarat.py"
@@ -20105,14 +20087,6 @@ def main():
                 c = "26"
             if c.lower() in ("proxy", "px", "captcha", "cf", "solver"):
                 c = "28"
-            if c.lower() in ("tarya", "ty", "tarya100"):
-                c = "32"
-            if c.lower() in ("limbo", "lb"):
-                c = "35"
-            if c.lower() in ("slots", "4slot", "fourslots", "four"):
-                c = "36"
-            if c.lower() in ("ldreg", "ldregister", "ldregister"):
-                c = "37"
             if c.lower() in ("dep10", "d10", "deposit10"):
                 c = "38"
             if c.lower() in ("redepo", "redeposit", "redposit"):
@@ -20165,56 +20139,16 @@ def main():
                 run_auto_pilot(cfg, pyramid="roulette")
             elif c == "30":
                 run_roulette_merge(cfg)
-            elif c == "12":
-                run_turnover_clear(cfg)
-            elif c == "13":
-                run_garuda(cfg)
-            elif c == "14":
-                run_wild_showdown(cfg)
-            elif c == "15":
-                run_royal_ace(cfg)
             elif c == "16":
                 run_coin_toss(cfg)
             elif c == "17":
                 run_claim_next_day(cfg)
             elif c == "18":
                 run_auto_pilot(cfg)
-            elif c == "19":
-                run_extract_balances(cfg)
-            elif c == "20":
-                from jdb_dice import run_jdb_dice
-                run_jdb_dice(cfg)
-            elif c == "21":
-                run_refresh_balances(cfg)
-            elif c == "24":
-                run_withdraw(cfg)
-            elif c == "31":
-                run_check_withdraw_history(cfg)
-            elif c == "32":
-                run_tarya_mode(cfg)
-            elif c == "22":
-                run_auto_ampao(cfg)
-            elif c == "23":
-                from tongits_go import run_tongits
-                run_tongits(cfg)
-            elif c == "25":
-                run_herosms_register(cfg)
             elif c == "26":
                 run_ldplayer_login(cfg)
-            elif c == "27":
-                run_test_download_app_bonus(cfg)
             elif c == "28":
                 cfg = run_set_proxy_captcha(cfg)
-            elif c == "34":
-                from keno_im import run_keno
-                run_keno(cfg)
-            elif c == "35":
-                from limbo_wb import run_limbo
-                run_limbo(cfg)
-            elif c == "36":
-                run_four_slots(cfg)
-            elif c == "37":
-                run_ldplayer_register(cfg)
             elif c == "38":
                 run_deposit10_mode(cfg)
             elif c == "39":
