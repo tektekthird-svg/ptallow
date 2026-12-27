@@ -3864,7 +3864,7 @@ def claim_new_account_bonus(session, token, suid, device_id):
     except Exception:
         pass
 
-def register_one(session, phone, password, device_id, shared_cf_token=None, manual_otp=False, otp_waiter=None, otp_prompt=True, after_register=None, error_context=None):
+def register_one(session, phone, password, device_id, shared_cf_token=None, manual_otp=False, otp_waiter=None, otp_prompt=True, after_register=None, error_context=None, defer_persistence=False):
     print(f"  {C.C}Processing {phone}...{C.END}")
     phone = normalize_phone(phone)
     phone_short = phone_no_zero(phone)
@@ -4067,8 +4067,9 @@ def register_one(session, phone, password, device_id, shared_cf_token=None, manu
         print(f"  Second OTP send: {r3.json()}")
         if r3.json().get("code") not in (200, "200"):
             print(f"  {C.R}Second OTP was not sent{C.END}")
-            save_account(phone, password, token, user_id, device_id)
-            save_session(phone, session, token, suid, device_id)
+            if not defer_persistence:
+                save_account(phone, password, token, user_id, device_id)
+                save_session(phone, session, token, suid, device_id)
             mark_cypherlink_status(phone, "Failed")
             return False
     except Exception:
@@ -4101,8 +4102,9 @@ def register_one(session, phone, password, device_id, shared_cf_token=None, manu
             print(f"  {C.G}Using OTP2 for {phone}: {otp2}{C.END}")
     if not otp2:
         print(f"  {C.R}No OTP2{C.END}")
-        save_account(phone, password, token, user_id, device_id)
-        save_session(phone, session, token, suid, device_id)
+        if not defer_persistence:
+            save_account(phone, password, token, user_id, device_id)
+            save_session(phone, session, token, suid, device_id)
         mark_cypherlink_status(phone, "Failed")
         return False
 
@@ -4120,14 +4122,16 @@ def register_one(session, phone, password, device_id, shared_cf_token=None, manu
         print(f"  Verify response: {vdata}")
         if vdata.get("code") not in (200, "200"):
             print(f"  {C.R}Verify failed{C.END}")
-            save_account(phone, password, token, user_id, device_id)
-            save_session(phone, session, token, suid, device_id)
+            if not defer_persistence:
+                save_account(phone, password, token, user_id, device_id)
+                save_session(phone, session, token, suid, device_id)
             mark_cypherlink_status(phone, "Failed")
             return False
     except Exception:
         print(f"  Verify raw: {r4.text[:200] if r4 else 'No response'}")
-        save_account(phone, password, token, user_id, device_id)
-        save_session(phone, session, token, suid, device_id)
+        if not defer_persistence:
+            save_account(phone, password, token, user_id, device_id)
+            save_session(phone, session, token, suid, device_id)
         mark_cypherlink_status(phone, "Failed")
         return False
 
@@ -4176,15 +4180,16 @@ def register_one(session, phone, password, device_id, shared_cf_token=None, manu
             print(f"  Set password response: {data5}")
             if data5.get("code") == 200:
                 print(f"  {C.G}Account ready; password confirmed{C.END}")
-                save_account(phone, password, token, user_id, device_id)
-                save_session(phone, session, token, suid, device_id)
-                mark_cypherlink_status(phone, "Success")
-                bno, binb = append_numberkumag(phone)
-                if bno:
-                    if binb >= NUMBERKUMAG_BATCH:
-                        print(f"  {C.M}numberkumag.txt  Batch {bno} sealed ({NUMBERKUMAG_BATCH}){C.END}")
-                    else:
-                        print(f"  {C.C}numberkumag.txt  Batch {bno} {binb}/{NUMBERKUMAG_BATCH}{C.END}")
+                if not defer_persistence:
+                    save_account(phone, password, token, user_id, device_id)
+                    save_session(phone, session, token, suid, device_id)
+                    mark_cypherlink_status(phone, "Success")
+                    bno, binb = append_numberkumag(phone)
+                    if bno:
+                        if binb >= NUMBERKUMAG_BATCH:
+                            print(f"  {C.M}numberkumag.txt  Batch {bno} sealed ({NUMBERKUMAG_BATCH}){C.END}")
+                        else:
+                            print(f"  {C.C}numberkumag.txt  Batch {bno} {binb}/{NUMBERKUMAG_BATCH}{C.END}")
                 return True
             last_password_error = str(data5.get("msg") or data5.get("message") or data5)
         except Exception as e:
@@ -4195,8 +4200,9 @@ def register_one(session, phone, password, device_id, shared_cf_token=None, manu
     print(f"  {C.R}Password was not confirmed after 3 attempts: {last_password_error}{C.END}")
     if error_context is not None:
         error_context["message"] = last_password_error
-    save_session(phone, session, token, suid, device_id)
-    add_to_retoken(phone)
+    if not defer_persistence:
+        save_session(phone, session, token, suid, device_id)
+        add_to_retoken(phone)
     mark_cypherlink_status(phone, "Failed")
     return False
 
@@ -19728,7 +19734,7 @@ def check_hwid():
         print(f"{C.R}Activation check failed: {e}{C.END}")
         return False
 
-VERSION = "1.0.52"
+VERSION = "1.0.53"
 VERSION_URL = "https://raw.githubusercontent.com/tektekthird-svg/ptallow/main/version.txt"
 UPDATE_URL = "https://raw.githubusercontent.com/tektekthird-svg/ptallow/main/justine_pogi.py"
 EVO_MODULE_URL = "https://raw.githubusercontent.com/tektekthird-svg/ptallow/main/evo_baccarat.py"
