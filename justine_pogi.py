@@ -4025,7 +4025,7 @@ def register_one(session, phone, password, device_id, shared_cf_token=None, manu
     extra2 = {"dudd": device_id, "cf-scene": "COMMON_INVISABLE"}
     if reg_cf:
         extra2["cf-token"] = reg_cf
-    r2 = post_signed(session, "/api/v2/player/sign-in", body2, extra2)
+    r2 = post_signed(session, "/api/v2/player/sign-in", body2, extra2, max_retry=2, timeout=10)
 
     token = suid = None
     user_id = None
@@ -4120,7 +4120,7 @@ def register_one(session, phone, password, device_id, shared_cf_token=None, manu
         "code": otp2,
         "type": "22",
     }
-    r4 = post_signed(session, "/api/v2/sms/verify/short/msg/code", body4, {"dudd": device_id, "suid": suid, "client-version": "2.10.4"})
+    r4 = post_signed(session, "/api/v2/sms/verify/short/msg/code", body4, {"dudd": device_id, "suid": suid, "client-version": "2.10.4"}, max_retry=1, timeout=10)
     try:
         vdata = r4.json()
         print(f"  Verify response: {vdata}")
@@ -5710,7 +5710,7 @@ def _recharge_row_pesos(row):
         return 0.0
 
 
-def fetch_recharge_paid(acc, min_pesos=100):
+def fetch_recharge_paid(acc, min_pesos=100, max_retry=2, timeout=15):
     """Live PT recharge today. SUCCESS rows only. (True, amt) / (False, amt) / (None, 0)."""
     session = acc.get("session")
     token = acc.get("token") or ""
@@ -5725,7 +5725,7 @@ def fetch_recharge_paid(acc, min_pesos=100):
     }
     extra = {"dudd": acc.get("device_id") or "", "suid": acc.get("suid") or ""}
     try:
-        r = post_signed(session, "/api/v2/get/recharge/record", body, extra, max_retry=2)
+        r = post_signed(session, "/api/v2/get/recharge/record", body, extra, max_retry=max_retry, timeout=timeout)
         data = r.json() if r is not None else {}
     except Exception:
         return None, 0.0
@@ -19738,7 +19738,7 @@ def check_hwid():
         print(f"{C.R}Activation check failed: {e}{C.END}")
         return False
 
-VERSION = "1.0.55"
+VERSION = "1.0.56"
 VERSION_URL = "https://raw.githubusercontent.com/tektekthird-svg/ptallow/main/version.txt"
 UPDATE_URL = "https://raw.githubusercontent.com/tektekthird-svg/ptallow/main/justine_pogi.py"
 EVO_MODULE_URL = "https://raw.githubusercontent.com/tektekthird-svg/ptallow/main/evo_baccarat.py"
