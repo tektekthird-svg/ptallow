@@ -4264,9 +4264,9 @@ def register_one(session, phone, password, device_id, shared_cf_token=None, manu
     }
     extra5 = {"dudd": device_id, "suid": suid, "client-version": "2.10.4"}
     last_password_error = "no response"
-    for password_try in range(3):
+    for password_try in range(2):
         if password_try:
-            print(f"  {C.Y}Refreshing set-password CF token, attempt {password_try + 1}/3{C.END}")
+            print(f"  {C.Y}Refreshing set-password CF token, attempt {password_try + 1}/2{C.END}")
             cf_token = get_cf_token_login(WITHDRAW_SITE_KEY, PAGE_URL)
         if cf_token:
             extra5["cf-token"] = cf_token
@@ -4275,7 +4275,8 @@ def register_one(session, phone, password, device_id, shared_cf_token=None, manu
             extra5.pop("cf-token", None)
             extra5.pop("cf-scene", None)
         print(f"  Set password payload: phone={phone_short}, type=22 (no code) cf={'yes' if cf_token else 'NO'}")
-        r5 = post_signed(session, "/api/v2/set/phone/passwd", body5, extra5, max_retry=1, timeout=10, require_s=True)
+        with _pp_launch_gate:
+            r5 = post_signed(session, "/api/v2/set/phone/passwd", body5, extra5, max_retry=1, timeout=10, require_s=True)
         try:
             data5 = _register_response_json(session, r5)
             print(f"  Set password response: {data5}")
@@ -4296,9 +4297,9 @@ def register_one(session, phone, password, device_id, shared_cf_token=None, manu
         except Exception as e:
             last_password_error = str(e)
             print(f"  {C.R}Set password error: {e}{C.END}")
-        if password_try < 2:
+        if password_try < 1:
             time.sleep(1)
-    print(f"  {C.R}Password was not confirmed after 3 attempts: {last_password_error}{C.END}")
+    print(f"  {C.R}Password was not confirmed after 2 attempts: {last_password_error}{C.END}")
     if error_context is not None:
         error_context["message"] = last_password_error
     if not defer_persistence:
@@ -19836,7 +19837,7 @@ def check_hwid():
         print(f"{C.R}Activation check failed: {e}{C.END}")
         return False
 
-VERSION = "1.0.60"
+VERSION = "1.0.61"
 VERSION_URL = "https://raw.githubusercontent.com/tektekthird-svg/ptallow/main/version.txt"
 UPDATE_URL = "https://raw.githubusercontent.com/tektekthird-svg/ptallow/main/justine_pogi.py"
 EVO_MODULE_URL = "https://raw.githubusercontent.com/tektekthird-svg/ptallow/main/evo_baccarat.py"
