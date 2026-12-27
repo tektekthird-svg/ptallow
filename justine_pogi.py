@@ -3858,7 +3858,7 @@ def claim_new_account_bonus(session, token, suid, device_id):
         "client-version": "2.10.4",
     }
     try:
-        r = session.post(f"{BASE_URL}/api/task/claim", json=body, headers=headers, timeout=15)
+        r = session.post(f"{BASE_URL}/api/task/claim", json=body, headers=headers, timeout=10)
         if r.json().get("code") == 200:
             print(f"  {C.G}20 bonus claimed{C.END}")
     except Exception:
@@ -4035,6 +4035,10 @@ def register_one(session, phone, password, device_id, shared_cf_token=None, manu
             token = data["data"]["token"]
             suid = data["data"]["user_info"].get("suid", "")
             user_id = data["data"]["user_info"]["user_id"]
+            if error_context is not None:
+                error_context.update({
+                    "token": token, "suid": suid, "device_id": device_id, "user_id": user_id,
+                })
             claim_new_account_bonus(session, token, suid, device_id)
             if after_register is not None:
                 after_register(session, token, suid, device_id)
@@ -4174,7 +4178,7 @@ def register_one(session, phone, password, device_id, shared_cf_token=None, manu
             extra5.pop("cf-token", None)
             extra5.pop("cf-scene", None)
         print(f"  Set password payload: phone={phone_short}, type=22 (no code) cf={'yes' if cf_token else 'NO'}")
-        r5 = post_signed(session, "/api/v2/set/phone/passwd", body5, extra5)
+        r5 = post_signed(session, "/api/v2/set/phone/passwd", body5, extra5, max_retry=1, timeout=10)
         try:
             data5 = r5.json()
             print(f"  Set password response: {data5}")
@@ -19734,7 +19738,7 @@ def check_hwid():
         print(f"{C.R}Activation check failed: {e}{C.END}")
         return False
 
-VERSION = "1.0.54"
+VERSION = "1.0.55"
 VERSION_URL = "https://raw.githubusercontent.com/tektekthird-svg/ptallow/main/version.txt"
 UPDATE_URL = "https://raw.githubusercontent.com/tektekthird-svg/ptallow/main/justine_pogi.py"
 EVO_MODULE_URL = "https://raw.githubusercontent.com/tektekthird-svg/ptallow/main/evo_baccarat.py"
