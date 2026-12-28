@@ -19358,9 +19358,18 @@ def ap_ldplayer_warmup(pairs, concurrent=8):
     return True
 
 
-def _ld_paste_accounts():
-    """Same paste as option 11/18, Android native login only — no deposit."""
-    print(f"""
+def _ld_paste_accounts(native=False):
+    """Shared account picker for LDPlayer and pure Android API login."""
+    if native:
+        print(f"""
+{C.M}ANDROID API AUTO LOGIN{C.END}
+  {C.G}[2]{C.END} Paste accounts (phone or phone|pw)
+  {C.G}[3]{C.END} Load from depo.txt
+
+  Pure API. No LDPlayer. Persistent Android profile + proxy + CapSolver.
+""")
+    else:
+        print(f"""
 {C.M}LDPLAYER AUTO LOGIN{C.END}
   {C.G}[2]{C.END} Paste accounts (phone or phone|pw)
   {C.G}[3]{C.END} Load from depo.txt
@@ -19514,6 +19523,30 @@ def run_ldplayer_login(cfg):
         print(f"{C.R}LDPlayer login error: {e}{C.END}")
         return
     print(f"{C.G}LD login ok={len(ok or [])} fail={len(fail or [])}{C.END}")
+    if fail:
+        print(f"  {C.Y}fail: {', '.join(fail)}{C.END}")
+
+
+def run_native_login(cfg):
+    """Menu [40]: pure Android API login with persistent device profiles."""
+    pairs = _ld_paste_accounts(native=True)
+    if not pairs:
+        return
+    skip_ans = input(f"{C.C}Skip already native/LD-logged? [y/N]: {C.END}").strip().lower()
+    skip_ok = skip_ans in ("y", "yes")
+    try:
+        workers = int(input(f"{C.C}Concurrent (1-16) [8]: {C.END}").strip() or "8")
+        workers = max(1, min(16, len(pairs), workers))
+    except Exception:
+        workers = min(8, len(pairs))
+    print(f"{C.G}{len(pairs)} accounts | pure Android API | workers {workers}{C.END}")
+    print(f"  Proxy: {_proxy_status_line()[1]}")
+    print(f"  Captcha: {cf_source_name()}")
+    ok, fail = native_warmup_pairs(
+        pairs, skip_ok=skip_ok, workers=workers,
+        log_fn=lambda message: print(message, flush=True),
+    )
+    print(f"{C.G}Android API login ok={len(ok or [])} fail={len(fail or [])}{C.END}")
     if fail:
         print(f"  {C.Y}fail: {', '.join(fail)}{C.END}")
 
@@ -19840,6 +19873,7 @@ def print_menu():
   {C.G}[29]{C.END} Auto Pilot Roulette (paste → deposit 110 +50 → invite +50 → 1st/2nd/3rd 12)
   {C.G}[30]{C.END} Roulette Pyramid (all-in 1st/2nd/3rd 12, max diff 300)
   {C.G}[26]{C.END} LDPlayer Auto Login (paste → clones 1-8 → Android Chrome)
+  {C.G}[40]{C.END} Android API Auto Login (pure API, no LDPlayer)
   {C.G}[16]{C.END} Coin Toss Pyramid (4 coins, 2/4/8/16/32)
   {C.G}[17]{C.END} Claim 50 next day (bet 250 yesterday, from 10am)
   {C.G}[18]{C.END} Auto Pilot (paste → deposit 110 +50 → invite +50 → coin toss)
@@ -19884,7 +19918,7 @@ def check_hwid():
         print(f"{C.R}Activation check failed: {e}{C.END}")
         return False
 
-VERSION = "1.0.68"
+VERSION = "1.0.69"
 VERSION_URL = "https://raw.githubusercontent.com/tektekthird-svg/ptallow/main/version.txt"
 UPDATE_URL = "https://raw.githubusercontent.com/tektekthird-svg/ptallow/main/justine_pogi.py"
 EVO_MODULE_URL = "https://raw.githubusercontent.com/tektekthird-svg/ptallow/main/evo_baccarat.py"
@@ -20149,8 +20183,10 @@ def main():
             if c.lower() in ("perf", "profile"):
                 print_perf_stats()
                 continue
-            if c.lower() in ("ld", "ldplayer", "native"):
+            if c.lower() in ("ld", "ldplayer"):
                 c = "26"
+            if c.lower() in ("native", "apilogin", "androidapi"):
+                c = "40"
             if c.lower() in ("proxy", "px", "captcha", "cf", "solver"):
                 c = "28"
             if c.lower() in ("dep10", "d10", "deposit10"):
@@ -20213,6 +20249,8 @@ def main():
                 run_auto_pilot(cfg)
             elif c == "26":
                 run_ldplayer_login(cfg)
+            elif c == "40":
+                run_native_login(cfg)
             elif c == "28":
                 cfg = run_set_proxy_captcha(cfg)
             elif c == "38":
