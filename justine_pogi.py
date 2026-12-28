@@ -4699,7 +4699,7 @@ def sticky_android_profile(phone, row=None, taken_models=None):
 
 NATIVE_IP_TRIES = 3
 NATIVE_SWEEPS = 3
-NATIVE_SIGNIN_SEM = threading.Semaphore(4)
+NATIVE_SIGNIN_SEM = threading.Semaphore(16)
 
 
 def _native_login_retry(code, msg):
@@ -19918,7 +19918,7 @@ def check_hwid():
         print(f"{C.R}Activation check failed: {e}{C.END}")
         return False
 
-VERSION = "1.0.70"
+VERSION = "1.0.71"
 VERSION_URL = "https://raw.githubusercontent.com/tektekthird-svg/ptallow/main/version.txt"
 UPDATE_URL = "https://raw.githubusercontent.com/tektekthird-svg/ptallow/main/justine_pogi.py"
 EVO_MODULE_URL = "https://raw.githubusercontent.com/tektekthird-svg/ptallow/main/evo_baccarat.py"
