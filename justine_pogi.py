@@ -19918,7 +19918,7 @@ def check_hwid():
         print(f"{C.R}Activation check failed: {e}{C.END}")
         return False
 
-VERSION = "1.0.73"
+VERSION = "1.0.74"
 VERSION_URL = "https://raw.githubusercontent.com/tektekthird-svg/ptallow/main/version.txt"
 UPDATE_URL = "https://raw.githubusercontent.com/tektekthird-svg/ptallow/main/justine_pogi.py"
 EVO_MODULE_URL = "https://raw.githubusercontent.com/tektekthird-svg/ptallow/main/evo_baccarat.py"
@@ -20140,7 +20140,7 @@ def _start_boot_prefetch():
 
     threads = []
     for fn in (grab_ver, grab_allow, grab_workers, grab_farm):
-        t = threading.Thread(target=fn, daemon=True)
+        t = threading.Thread(target=fn, daemon=True, name=fn.__name__)
         t.start()
         threads.append(t)
     return threads
@@ -20156,15 +20156,18 @@ def main():
         pass
     boot_deadline = time.monotonic() + 6
     for t in boot_threads:
-        t.join(max(0, boot_deadline - time.monotonic()))
+        if t.name in ("grab_ver", "grab_allow"):
+            t.join(max(0, boot_deadline - time.monotonic()))
     check_update()
     if not check_hwid():
         input("Press Enter to exit...")
         return
-    try:
-        worker_boot_banner()
-    except Exception:
-        pass
+    def show_worker_boot():
+        try:
+            worker_boot_banner()
+        except Exception:
+            pass
+    threading.Thread(target=show_worker_boot, daemon=True, name="worker-boot").start()
     cfg = load_config()
     _announce_pt_proxy()
     src = cf_source_name()
