@@ -4826,7 +4826,7 @@ def login_native_android(session, phone, password, profile, quiet=False, _pw_fal
         use_phone = phones[(attempt - 1) % len(phones)]
         if not quiet:
             print(f"  {C.Y}{phone_key(phone0)} native try {attempt}/3 phone={use_phone}{C.END}")
-        if not cf and _login_needs_cf(last_code, last_msg):
+        if not cf and (attempt == 1 or _login_needs_cf(last_code, last_msg)):
             cf = get_cf_token_login(WITHDRAW_SITE_KEY, PAGE_URL, quiet=quiet)
             if not cf:
                 last_msg = "no CF token"
@@ -19918,7 +19918,7 @@ def check_hwid():
         print(f"{C.R}Activation check failed: {e}{C.END}")
         return False
 
-VERSION = "1.0.69"
+VERSION = "1.0.70"
 VERSION_URL = "https://raw.githubusercontent.com/tektekthird-svg/ptallow/main/version.txt"
 UPDATE_URL = "https://raw.githubusercontent.com/tektekthird-svg/ptallow/main/justine_pogi.py"
 EVO_MODULE_URL = "https://raw.githubusercontent.com/tektekthird-svg/ptallow/main/evo_baccarat.py"
