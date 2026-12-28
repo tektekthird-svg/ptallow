@@ -4790,7 +4790,7 @@ def persist_native_login(phone, password, uid, token, suid, profile):
         pass
 
 
-def login_native_android(session, phone, password, profile, quiet=False, _pw_fallback=True):
+def login_native_android(session, phone, password, profile, quiet=False, _pw_fallback=True, fire_barrier=None):
     """Password sign-in as Android native app. No OTP. CF on every try.
 
     Returns (token, suid, uid, last_msg). last_msg is set on fail.
@@ -4833,9 +4833,18 @@ def login_native_android(session, phone, password, profile, quiet=False, _pw_fal
                 last_code = None
                 if not quiet:
                     print(f"  {C.Y}{last_msg}{C.END}")
+                if fire_barrier:
+                    fire_barrier.abort()
                 break
         body, extra = native_sign_in_body(use_phone, password, profile, cf or None)
         time.sleep(random.uniform(0.2, 0.5))
+        if attempt == 1 and fire_barrier:
+            try:
+                arrival = fire_barrier.wait(timeout=30)
+                if arrival == 0 and not quiet:
+                    print(f"  {C.G}Native first wave synchronized — firing together{C.END}")
+            except threading.BrokenBarrierError:
+                pass
         with NATIVE_SIGNIN_SEM:
             r = post_signed(session, "/api/v2/player/sign-in", body, extra, max_retry=3)
         if r is None:
@@ -4943,7 +4952,7 @@ def native_warmup_pairs(pairs, skip_ok=False, workers=8, log_fn=None):
         os.path.dirname(os.path.abspath(__file__)), "ldplayer_warmup", "warmup_fail.txt",
     )
 
-    def one(pair):
+    def one(pair, fire_barrier=None):
         phone, password = pair
         pk = phone_key(phone)
         row = json_acc.get(pk) or json_acc.get(phone_no_zero(phone)) or {}
@@ -4965,6 +4974,8 @@ def native_warmup_pairs(pairs, skip_ok=False, workers=8, log_fn=None):
                 say("%s%s IP try %s/%s session fail %s%s" % (
                     C.Y, pk, ip_try, NATIVE_IP_TRIES, e, C.END,
                 ))
+                if fire_barrier:
+                    fire_barrier.abort()
                 time.sleep(1.2 * ip_try)
                 continue
             apply_native_headers(session)
@@ -4975,10 +4986,13 @@ def native_warmup_pairs(pairs, skip_ok=False, workers=8, log_fn=None):
             try:
                 token, suid, uid, last_msg = login_native_android(
                     session, phone, password, profile, quiet=False,
+                    fire_barrier=fire_barrier if ip_try == 1 else None,
                 )
             except Exception as e:
                 last_msg = str(e)
                 token = None
+                if fire_barrier:
+                    fire_barrier.abort()
                 say("%s%s native exception %s%s" % (C.R, pk, e, C.END))
             if token:
                 password = used_login_password(session, password)
@@ -5004,6 +5018,7 @@ def native_warmup_pairs(pairs, skip_ok=False, workers=8, log_fn=None):
     def run_wave(batch, wave_no):
         n = len(batch)
         w = max(1, min(workers, n))
+        fire_barrier = threading.Barrier(n) if n > 1 else None
         if wave_no > 1:
             say("%sNative sweep %s/%s retry %s fail%s" % (
                 C.Y, wave_no, NATIVE_SWEEPS, n, C.END,
@@ -5014,7 +5029,7 @@ def native_warmup_pairs(pairs, skip_ok=False, workers=8, log_fn=None):
         wave_hard = []
         wave_service = []
         with ThreadPoolExecutor(max_workers=w) as ex:
-            futs = {ex.submit(one, pair): pair for pair in batch}
+            futs = {ex.submit(one, pair, fire_barrier): pair for pair in batch}
             for fut in as_completed(futs):
                 pair = futs[fut]
                 try:
@@ -19918,7 +19933,7 @@ def check_hwid():
         print(f"{C.R}Activation check failed: {e}{C.END}")
         return False
 
-VERSION = "1.0.71"
+VERSION = "1.0.72"
 VERSION_URL = "https://raw.githubusercontent.com/tektekthird-svg/ptallow/main/version.txt"
 UPDATE_URL = "https://raw.githubusercontent.com/tektekthird-svg/ptallow/main/justine_pogi.py"
 EVO_MODULE_URL = "https://raw.githubusercontent.com/tektekthird-svg/ptallow/main/evo_baccarat.py"
