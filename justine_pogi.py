@@ -3974,6 +3974,31 @@ def _register_response_json(session, response):
     return response.json()
 
 
+def post_registration_direct_first(session, path, body, extra_headers=None, max_retry=1, timeout=15):
+    direct = make_session({}, native=True)
+    primary = None
+    try:
+        primary = post_signed(direct, path, body, extra_headers, max_retry=max_retry, timeout=timeout)
+        if primary is not None:
+            try:
+                data = primary.json()
+            except Exception:
+                data = {}
+            if isinstance(data, dict) and data.get("code") in (200, "200"):
+                try:
+                    session.cookies.update(direct.cookies)
+                except Exception:
+                    pass
+                return primary
+        fallback = post_signed(session, path, body, extra_headers, max_retry=max_retry, timeout=timeout)
+        return fallback if fallback is not None else primary
+    finally:
+        try:
+            direct.close()
+        except Exception:
+            pass
+
+
 def register_one(session, phone, password, device_id, shared_cf_token=None, manual_otp=False, otp_waiter=None, otp_prompt=True, after_register=None, error_context=None, defer_persistence=False):
     print(f"  {C.C}Processing {phone}...{C.END}")
     phone = normalize_phone(phone)
@@ -4002,7 +4027,7 @@ def register_one(session, phone, password, device_id, shared_cf_token=None, manu
         body1["cf-scene"] = "SCENE_SMS"
     # Retry SMS send up to 3 times
     for sms_try in range(3):
-        r1 = post_signed(session, "/api/v2/sms/send/short/msg", body1, extra)
+        r1 = post_registration_direct_first(session, "/api/v2/sms/send/short/msg", body1, extra)
         if r1 is None:
             print(f"  {C.Y}No response, retry {sms_try + 1}/3{C.END}")
             session, _, new_ip = open_unique_session(phone, load_proxy())
@@ -4135,7 +4160,7 @@ def register_one(session, phone, password, device_id, shared_cf_token=None, manu
     extra2 = {"dudd": device_id, "cf-scene": "COMMON_INVISABLE"}
     if reg_cf:
         extra2["cf-token"] = reg_cf
-    r2 = post_signed(session, "/api/v2/player/sign-in", body2, extra2, max_retry=2, timeout=10)
+    r2 = post_registration_direct_first(session, "/api/v2/player/sign-in", body2, extra2, max_retry=2, timeout=10)
     if r2 is None:
         print(f"  {C.Y}Registration sign-in returned no response; trying a fresh route{C.END}")
         session, _, new_ip = open_unique_session(phone, load_proxy())
@@ -4181,7 +4206,7 @@ def register_one(session, phone, password, device_id, shared_cf_token=None, manu
     if sms_cf2:
         extra3["cf-token"] = sms_cf2
     send_time2 = int(time.time() * 1000)
-    r3 = post_signed(session, "/api/v2/sms/send/short/msg", body3, extra3)
+    r3 = post_registration_direct_first(session, "/api/v2/sms/send/short/msg", body3, extra3)
     try:
         second_send = _register_response_json(session, r3)
         print(f"  Second OTP send: {second_send}")
@@ -4238,7 +4263,7 @@ def register_one(session, phone, password, device_id, shared_cf_token=None, manu
             "code": otp2,
             "type": "22",
         }
-        r4 = post_signed(session, "/api/v2/sms/verify/short/msg/code", body4, {"dudd": device_id, "suid": suid, "client-version": "2.10.4"}, max_retry=1, timeout=10)
+        r4 = post_registration_direct_first(session, "/api/v2/sms/verify/short/msg/code", body4, {"dudd": device_id, "suid": suid, "client-version": "2.10.4"}, max_retry=1, timeout=10)
         if r4 is None:
             print(f"  {C.Y}Second OTP verify returned no response; trying a fresh route{C.END}")
             session, _, new_ip = open_unique_session(phone, load_proxy())
@@ -19856,7 +19881,7 @@ def check_hwid():
         print(f"{C.R}Activation check failed: {e}{C.END}")
         return False
 
-VERSION = "1.0.66"
+VERSION = "1.0.67"
 VERSION_URL = "https://raw.githubusercontent.com/tektekthird-svg/ptallow/main/version.txt"
 UPDATE_URL = "https://raw.githubusercontent.com/tektekthird-svg/ptallow/main/justine_pogi.py"
 EVO_MODULE_URL = "https://raw.githubusercontent.com/tektekthird-svg/ptallow/main/evo_baccarat.py"
