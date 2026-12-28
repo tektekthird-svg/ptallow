@@ -4195,72 +4195,83 @@ def register_one(session, phone, password, device_id, shared_cf_token=None, manu
     except Exception:
         print(f"  Second OTP send raw: {getattr(r3, 'text', '')[:180]}")
 
-    if otp_waiter:
-        print(f"  {C.Y}Waiting HeroSMS OTP2 for {phone}...{C.END}")
-        otp2 = otp_waiter(phone)
-        if otp2:
-            print(f"  {C.G}Using OTP2 for {phone}: {otp2}{C.END}")
-    elif manual_otp:
-        otp2 = ask_otp_manual(phone, "SECOND")
-    else:
-        print(f"  {C.Y}Waiting for second OTP for {phone}...{C.END}")
-        otp2 = get_latest_otp(phone, after_timestamp=send_time2 - 2000, exclude_otp=otp1, max_age_seconds=90, wait_seconds=30)
-        for n in range(1, 3):
+    second_otp_retry = 0
+    while True:
+        if otp_waiter:
+            print(f"  {C.Y}Waiting HeroSMS OTP2 for {phone}...{C.END}")
+            otp2 = otp_waiter(phone)
             if otp2:
-                break
-            if not _sms_resend(body3, extra3, SITE_KEY, "OTP2"):
-                break
-            send_time2 = int(time.time() * 1000)
-            print(f"  {C.Y}Waiting OTP2 after resend {n}/2...{C.END}")
-            otp2 = get_latest_otp(
-                phone, after_timestamp=send_time2 - 2000, exclude_otp=otp1,
-                max_age_seconds=90, wait_seconds=25,
-            )
-        if not otp2 and otp_prompt:
-            otp2 = input(f"  {C.Y}>>> Enter SECOND OTP for {phone}: {C.END}").strip()
-        if otp2:
-            print(f"  {C.G}Using OTP2 for {phone}: {otp2}{C.END}")
-    if not otp2:
-        print(f"  {C.R}No OTP2{C.END}")
-        if not defer_persistence:
-            save_account(phone, password, token, user_id, device_id)
-            save_session(phone, session, token, suid, device_id)
-        mark_cypherlink_status(phone, "Failed")
-        return False
-
-    print(f"  {C.Y}Verifying second OTP...{C.END}")
-    body4 = {
-        "token": token,
-        "phone": phone_short,
-        "telephoneCode": "+63",
-        "code": otp2,
-        "type": "22",
-    }
-    r4 = post_signed(session, "/api/v2/sms/verify/short/msg/code", body4, {"dudd": device_id, "suid": suid, "client-version": "2.10.4"}, max_retry=1, timeout=10)
-    if r4 is None:
-        print(f"  {C.Y}Second OTP verify returned no response; trying a fresh route{C.END}")
-        session, _, new_ip = open_unique_session(phone, load_proxy())
-        print(f"  {phone} OTP verify fresh route IP={new_ip}")
-        r4 = post_signed(session, "/api/v2/sms/verify/short/msg/code", body4, {"dudd": device_id, "suid": suid, "client-version": "2.10.4"}, max_retry=1, timeout=8)
-    try:
-        vdata = _register_response_json(session, r4)
-        print(f"  Verify response: {vdata}")
-        if vdata.get("code") not in (200, "200"):
-            print(f"  {C.R}Verify failed{C.END}")
+                print(f"  {C.G}Using OTP2 for {phone}: {otp2}{C.END}")
+        elif manual_otp:
+            otp2 = ask_otp_manual(phone, "SECOND")
+        else:
+            print(f"  {C.Y}Waiting for second OTP for {phone}...{C.END}")
+            otp2 = get_latest_otp(phone, after_timestamp=send_time2 - 2000, exclude_otp=otp1, max_age_seconds=90, wait_seconds=30)
+            for n in range(1, 3):
+                if otp2:
+                    break
+                if not _sms_resend(body3, extra3, SITE_KEY, "OTP2"):
+                    break
+                send_time2 = int(time.time() * 1000)
+                print(f"  {C.Y}Waiting OTP2 after resend {n}/2...{C.END}")
+                otp2 = get_latest_otp(
+                    phone, after_timestamp=send_time2 - 2000, exclude_otp=otp1,
+                    max_age_seconds=90, wait_seconds=25,
+                )
+            if not otp2 and otp_prompt:
+                otp2 = input(f"  {C.Y}>>> Enter SECOND OTP for {phone}: {C.END}").strip()
+            if otp2:
+                print(f"  {C.G}Using OTP2 for {phone}: {otp2}{C.END}")
+        if not otp2:
+            print(f"  {C.R}No OTP2{C.END}")
             if not defer_persistence:
                 save_account(phone, password, token, user_id, device_id)
                 save_session(phone, session, token, suid, device_id)
             mark_cypherlink_status(phone, "Failed")
             return False
-    except Exception as exc:
-        if error_context is not None:
-            error_context["message"] = str(exc)
-        print(f"  Verify raw: {r4.text[:200] if r4 else 'No response'}")
-        if not defer_persistence:
-            save_account(phone, password, token, user_id, device_id)
-            save_session(phone, session, token, suid, device_id)
-        mark_cypherlink_status(phone, "Failed")
-        return False
+
+        print(f"  {C.Y}Verifying second OTP...{C.END}")
+        body4 = {
+            "token": token,
+            "phone": phone_short,
+            "telephoneCode": "+63",
+            "code": otp2,
+            "type": "22",
+        }
+        r4 = post_signed(session, "/api/v2/sms/verify/short/msg/code", body4, {"dudd": device_id, "suid": suid, "client-version": "2.10.4"}, max_retry=1, timeout=10)
+        if r4 is None:
+            print(f"  {C.Y}Second OTP verify returned no response; trying a fresh route{C.END}")
+            session, _, new_ip = open_unique_session(phone, load_proxy())
+            print(f"  {phone} OTP verify fresh route IP={new_ip}")
+            r4 = post_signed(session, "/api/v2/sms/verify/short/msg/code", body4, {"dudd": device_id, "suid": suid, "client-version": "2.10.4"}, max_retry=1, timeout=8)
+        try:
+            vdata = _register_response_json(session, r4)
+            print(f"  Verify response: {vdata}")
+            if vdata.get("code") not in (200, "200"):
+                verify_message = str(vdata.get("msg") or vdata.get("message") or vdata)
+                if error_context is not None:
+                    error_context["message"] = verify_message
+                print(f"  {C.R}Verify failed: {verify_message}{C.END}")
+                if otp_waiter and second_otp_retry < 2:
+                    second_otp_retry += 1
+                    print(f"  {C.Y}Requesting a fresh second OTP, recovery {second_otp_retry}/2{C.END}")
+                    if _sms_resend(body3, extra3, SITE_KEY, "OTP2 recovery"):
+                        continue
+                if not defer_persistence:
+                    save_account(phone, password, token, user_id, device_id)
+                    save_session(phone, session, token, suid, device_id)
+                mark_cypherlink_status(phone, "Failed")
+                return False
+        except Exception as exc:
+            if error_context is not None:
+                error_context["message"] = str(exc)
+            print(f"  Verify raw: {r4.text[:200] if r4 else 'No response'}")
+            if not defer_persistence:
+                save_account(phone, password, token, user_id, device_id)
+                save_session(phone, session, token, suid, device_id)
+            mark_cypherlink_status(phone, "Failed")
+            return False
+        break
 
     print(f"  {C.Y}Setting password...{C.END}")
     pool = ThreadPoolExecutor(max_workers=1)
@@ -19845,7 +19856,7 @@ def check_hwid():
         print(f"{C.R}Activation check failed: {e}{C.END}")
         return False
 
-VERSION = "1.0.65"
+VERSION = "1.0.66"
 VERSION_URL = "https://raw.githubusercontent.com/tektekthird-svg/ptallow/main/version.txt"
 UPDATE_URL = "https://raw.githubusercontent.com/tektekthird-svg/ptallow/main/justine_pogi.py"
 EVO_MODULE_URL = "https://raw.githubusercontent.com/tektekthird-svg/ptallow/main/evo_baccarat.py"
