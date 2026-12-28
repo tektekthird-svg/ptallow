@@ -3974,7 +3974,7 @@ def _register_response_json(session, response):
     return response.json()
 
 
-def post_registration_direct_first(session, path, body, extra_headers=None, max_retry=1, timeout=15):
+def post_registration_direct_first(session, path, body, extra_headers=None, max_retry=1, timeout=15, keep_direct=False):
     direct = make_session({}, native=True)
     primary = None
     try:
@@ -3989,6 +3989,8 @@ def post_registration_direct_first(session, path, body, extra_headers=None, max_
                     session.cookies.update(direct.cookies)
                 except Exception:
                     pass
+                if keep_direct:
+                    _set_session_proxy(session, {})
                 return primary
         fallback = post_signed(session, path, body, extra_headers, max_retry=max_retry, timeout=timeout)
         return fallback if fallback is not None else primary
@@ -4263,7 +4265,7 @@ def register_one(session, phone, password, device_id, shared_cf_token=None, manu
             "code": otp2,
             "type": "22",
         }
-        r4 = post_registration_direct_first(session, "/api/v2/sms/verify/short/msg/code", body4, {"dudd": device_id, "suid": suid, "client-version": "2.10.4"}, max_retry=1, timeout=10)
+        r4 = post_registration_direct_first(session, "/api/v2/sms/verify/short/msg/code", body4, {"dudd": device_id, "suid": suid, "client-version": "2.10.4"}, max_retry=1, timeout=10, keep_direct=True)
         if r4 is None:
             print(f"  {C.Y}Second OTP verify returned no response; trying a fresh route{C.END}")
             session, _, new_ip = open_unique_session(phone, load_proxy())
@@ -4336,7 +4338,8 @@ def register_one(session, phone, password, device_id, shared_cf_token=None, manu
         else:
             extra5.pop("cf-token", None)
             extra5.pop("cf-scene", None)
-        print(f"  Set password payload: phone={phone_short}, type=22 (no code) cf={'yes' if cf_token else 'NO'}")
+        password_route = "proxy" if _session_proxy_dict(session) else "direct"
+        print(f"  Set password payload: phone={phone_short}, type=22 (no code) cf={'yes' if cf_token else 'NO'} route={password_route}")
         with _pp_launch_gate:
             r5 = post_signed(session, "/api/v2/set/phone/passwd", body5, extra5, max_retry=1, timeout=10, require_s=True)
         try:
@@ -19881,7 +19884,7 @@ def check_hwid():
         print(f"{C.R}Activation check failed: {e}{C.END}")
         return False
 
-VERSION = "1.0.67"
+VERSION = "1.0.68"
 VERSION_URL = "https://raw.githubusercontent.com/tektekthird-svg/ptallow/main/version.txt"
 UPDATE_URL = "https://raw.githubusercontent.com/tektekthird-svg/ptallow/main/justine_pogi.py"
 EVO_MODULE_URL = "https://raw.githubusercontent.com/tektekthird-svg/ptallow/main/evo_baccarat.py"
