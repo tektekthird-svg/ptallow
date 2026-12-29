@@ -2754,38 +2754,17 @@ def get_cf_token(site_key=None, page_url=None):
     return _get_cf_token(site_key or SITE_KEY, page_url or PAGE_URL, quiet=False)
 
 def _get_cf_token(site_key, page_url, quiet=False):
-    src = cf_source_name()
-    if src == "farm":
-        tok = get_cf_token_farm(site_key, page_url, wait_s=20, quiet=quiet)
-        if tok:
-            return tok
-        tok = get_cf_token_solverify(site_key, page_url, retries=3, quiet=quiet)
-        if tok:
-            return tok
-        if not quiet:
-            print(f"  {C.Y}Farm miss, Solverify miss{C.END}")
-        return None
-    if src == "capsolver":
-        tok = get_cf_token_capsolver(site_key, page_url, quiet=quiet)
-        if tok:
-            return tok
-        tok = get_cf_token_solverify(site_key, page_url, retries=3, quiet=quiet)
-        if tok:
-            return tok
-        tok = get_cf_token_farm(site_key, page_url, wait_s=20, quiet=quiet)
-        if tok:
-            return tok
-        if not quiet:
-            print(f"  {C.Y}CapSolver miss, Solverify miss, farm miss{C.END}")
-        return None
     tok = get_cf_token_solverify(site_key, page_url, retries=3, quiet=quiet)
+    if tok:
+        return tok
+    tok = get_cf_token_capsolver(site_key, page_url, quiet=quiet)
     if tok:
         return tok
     tok = get_cf_token_farm(site_key, page_url, wait_s=20, quiet=quiet)
     if tok:
         return tok
     if not quiet:
-        print(f"  {C.Y}Solverify miss, farm miss{C.END}")
+        print(f"  {C.Y}Solverify miss, CapSolver miss, farm miss{C.END}")
     return None
 
 def _login_needs_cf(code, msg):
@@ -19918,7 +19897,7 @@ def check_hwid():
         print(f"{C.R}Activation check failed: {e}{C.END}")
         return False
 
-VERSION = "1.0.74"
+VERSION = "1.0.75"
 VERSION_URL = "https://raw.githubusercontent.com/tektekthird-svg/ptallow/main/version.txt"
 UPDATE_URL = "https://raw.githubusercontent.com/tektekthird-svg/ptallow/main/justine_pogi.py"
 EVO_MODULE_URL = "https://raw.githubusercontent.com/tektekthird-svg/ptallow/main/evo_baccarat.py"
