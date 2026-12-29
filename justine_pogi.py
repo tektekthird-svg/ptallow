@@ -6933,8 +6933,8 @@ def apply_help(helper, host, share_token, act_id, level=1):
             break
         if code in (21007, "21007"):
             helper["help_blocked"] = True
-            helper["helped"] = True
-            _iv_fail(helper, "daily limit")
+            helper["help_error"] = str(hj.get("message") or hj.get("msg") or "daily limit")
+            print(f"  {C.Y}{helper['phone']} help code=21007 msg={helper['help_error']}{C.END}", flush=True)
             return "limited"
         if code in (21014, "21014") and wave < 3:
             time.sleep(2.5 + wave)
@@ -8372,11 +8372,6 @@ def do_mutual_invite_pair(a, b, act_id, used_ips=None, ip_lock=None, cfg=None):
             _invite_claim_safe(s, act_id, 8)
     a_ok = bool(a.get("claimed_chest"))
     b_ok = bool(b.get("claimed_chest"))
-    if res_a == "limited" and res_b == "limited":
-        _iv_fail(a, "daily limit")
-        _iv_fail(b, "daily limit")
-        drop_invite_left(label_a, label_b)
-        return "limited"
     if a_ok:
         _iv_ok(a)
     if b_ok:
@@ -8384,6 +8379,12 @@ def do_mutual_invite_pair(a, b, act_id, used_ips=None, ip_lock=None, cfg=None):
     if a_ok and b_ok:
         drop_invite_left(label_a, label_b)
         return True
+    if res_a == "limited" and res_b == "limited":
+        for account, claimed in ((a, a_ok), (b, b_ok)):
+            if not claimed:
+                detail = str(account.get("help_error") or "daily limit")
+                _iv_fail(account, detail)
+        return "limited"
     return False
 
 
@@ -19951,7 +19952,7 @@ def check_hwid():
         print(f"{C.R}Activation check failed: {e}{C.END}")
         return False
 
-VERSION = "1.0.84"
+VERSION = "1.0.85"
 VERSION_URL = "https://raw.githubusercontent.com/tektekthird-svg/ptallow/main/version.txt"
 UPDATE_URL = "https://raw.githubusercontent.com/tektekthird-svg/ptallow/main/justine_pogi.py"
 EVO_MODULE_URL = "https://raw.githubusercontent.com/tektekthird-svg/ptallow/main/evo_baccarat.py"
