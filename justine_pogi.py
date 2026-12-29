@@ -13456,7 +13456,7 @@ def set_withdraw_default(session, token, suid, device_id, account_id):
             return True
     return False
 
-def withdraw_one(session, token, suid, device_id, account_phone, gcash, amount, forced=None, interactive=True, password=None):
+def withdraw_one(session, token, suid, device_id, account_phone, gcash, amount, forced=None, interactive=True, password=None, track_history=True):
     if forced:
         account_id = forced.get("account_id")
         gcash_no = forced.get("account_no")
@@ -13573,13 +13573,15 @@ def withdraw_one(session, token, suid, device_id, account_phone, gcash, amount, 
             else:
                 print(f"  {C.Y}Remaining {pesos} too small for all-in.{C.END}")
 
-        hist_ok = show_withdraw_history(
-            session, token, suid, device_id,
-            refresh_secs=15, watch_order=order,
-            on_success=do_allin if interactive and leftover < 50 else None,
-            start_balance=start_bal,
-            max_wait=45 if interactive else 20,
-        )
+        hist_ok = None
+        if track_history:
+            hist_ok = show_withdraw_history(
+                session, token, suid, device_id,
+                refresh_secs=15, watch_order=order,
+                on_success=do_allin if interactive and leftover < 50 else None,
+                start_balance=start_bal,
+                max_wait=45 if interactive else 20,
+            )
         if leftover >= 50 and hist_ok is not False:
             print(f"  {C.Y}Next shot {leftover} (max 5000 per request){C.END}")
             return withdraw_one(
@@ -19949,7 +19951,7 @@ def check_hwid():
         print(f"{C.R}Activation check failed: {e}{C.END}")
         return False
 
-VERSION = "1.0.83"
+VERSION = "1.0.84"
 VERSION_URL = "https://raw.githubusercontent.com/tektekthird-svg/ptallow/main/version.txt"
 UPDATE_URL = "https://raw.githubusercontent.com/tektekthird-svg/ptallow/main/justine_pogi.py"
 EVO_MODULE_URL = "https://raw.githubusercontent.com/tektekthird-svg/ptallow/main/evo_baccarat.py"
