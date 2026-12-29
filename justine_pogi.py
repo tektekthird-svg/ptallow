@@ -8672,7 +8672,7 @@ def run_deposit_mode(cfg):
 
     try:
         poll_secs = int(input(f"{C.C}Poll interval seconds (10): {C.END}").strip() or "10")
-        poll_secs = max(5, min(60, poll_secs))
+        poll_secs = max(2, min(60, poll_secs))
     except Exception:
         poll_secs = 10
 
@@ -8830,7 +8830,7 @@ def run_redeposit_mode(cfg):
         workers = int(input(f"{C.C}Concurrent (1-32) [{default_w}]: {C.END}").strip() or str(default_w))
         workers = max(1, min(32, len(pairs), workers))
         poll_secs = int(input(f"{C.C}Poll interval seconds (10): {C.END}").strip() or "10")
-        poll_secs = max(5, min(60, poll_secs))
+        poll_secs = max(2, min(60, poll_secs))
     except Exception:
         print(f"{C.R}Bad number{C.END}")
         return []
@@ -19947,7 +19947,7 @@ def check_hwid():
         print(f"{C.R}Activation check failed: {e}{C.END}")
         return False
 
-VERSION = "1.0.81"
+VERSION = "1.0.82"
 VERSION_URL = "https://raw.githubusercontent.com/tektekthird-svg/ptallow/main/version.txt"
 UPDATE_URL = "https://raw.githubusercontent.com/tektekthird-svg/ptallow/main/justine_pogi.py"
 EVO_MODULE_URL = "https://raw.githubusercontent.com/tektekthird-svg/ptallow/main/evo_baccarat.py"
