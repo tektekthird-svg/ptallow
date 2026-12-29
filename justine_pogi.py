@@ -13283,7 +13283,7 @@ def _form_with_cf_keys(session, path, body, suid, device_id, keys, scene, first_
             return last
     return last
 
-def bind_gcash(session, token, suid, device_id, account_phone, gcash, password=None, otp_waiter=None, on_event=None):
+def bind_gcash(session, token, suid, device_id, account_phone, gcash, password=None, otp_waiter=None, on_event=None, allow_bound_elsewhere=False):
     """PlaytimeConsole bind:
     1) verify_password (bypasses type-24 OTP on the logged-in number)
     2) check/account/info on 0+gcash
@@ -13320,8 +13320,10 @@ def bind_gcash(session, token, suid, device_id, account_phone, gcash, password=N
         fail("Cannot use %s: %s" % (gcash_0, checked.get("msg")))
         return None
     if (checked.get("data") or {}).get("bonded_by_other"):
-        fail("GCash %s is already bound to another PTGaming account" % gcash_0)
-        return None
+        if not allow_bound_elsewhere:
+            fail("GCash %s is already bound to another PTGaming account" % gcash_0)
+            return None
+        print("  Existing binding flag detected; continuing with Console OTP bind", flush=True)
 
     print(f"  OTP on GCash {gcash_0} only (type 19). No OTP on account.", flush=True)
     sent_at = int(time.time() * 1000) - 2000
@@ -19947,7 +19949,7 @@ def check_hwid():
         print(f"{C.R}Activation check failed: {e}{C.END}")
         return False
 
-VERSION = "1.0.82"
+VERSION = "1.0.83"
 VERSION_URL = "https://raw.githubusercontent.com/tektekthird-svg/ptallow/main/version.txt"
 UPDATE_URL = "https://raw.githubusercontent.com/tektekthird-svg/ptallow/main/justine_pogi.py"
 EVO_MODULE_URL = "https://raw.githubusercontent.com/tektekthird-svg/ptallow/main/evo_baccarat.py"
