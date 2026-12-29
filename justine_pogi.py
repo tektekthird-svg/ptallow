@@ -2467,6 +2467,9 @@ def _capsolver_retryable(err):
             "no slot",
             "no idle",
             "network",
+            "error_task_not_found",
+            "task not found",
+            "task data has expired",
         )
     )
 
@@ -5014,8 +5017,8 @@ def native_warmup_pairs(pairs, skip_ok=False, workers=8, log_fn=None):
                 say("%s%s native ok uid=%s did=%s%s" % (C.G, pk, uid, profile["did"], C.END))
                 return "ok", pk, pair, ""
             if last_msg == "no CF token":
-                say("%s%s captcha service unavailable, stop IP retries%s" % (C.Y, pk, C.END))
-                return "service", pk, pair, last_msg
+                say("%s%s captcha service miss, retry in next sweep%s" % (C.Y, pk, C.END))
+                return "fail", pk, pair, last_msg
             if _native_hard_fail(None, last_msg):
                 say("%s%s hard fail %s%s" % (C.R, pk, last_msg, C.END))
                 return "hard", pk, pair, last_msg
@@ -19944,7 +19947,7 @@ def check_hwid():
         print(f"{C.R}Activation check failed: {e}{C.END}")
         return False
 
-VERSION = "1.0.80"
+VERSION = "1.0.81"
 VERSION_URL = "https://raw.githubusercontent.com/tektekthird-svg/ptallow/main/version.txt"
 UPDATE_URL = "https://raw.githubusercontent.com/tektekthird-svg/ptallow/main/justine_pogi.py"
 EVO_MODULE_URL = "https://raw.githubusercontent.com/tektekthird-svg/ptallow/main/evo_baccarat.py"
