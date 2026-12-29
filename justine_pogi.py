@@ -2289,7 +2289,7 @@ def capsolver_proxy_fields():
     return fields
 
 _SV_SEM = __import__("threading").Semaphore(4)
-_CAP_SEM = __import__("threading").Semaphore(8)
+_CAP_SEM = __import__("threading").Semaphore(16)
 
 @_timed("captcha.solverify")
 def get_cf_token_solverify(site_key=None, page_url=None, retries=3, quiet=False):
@@ -6858,7 +6858,7 @@ def apply_help(helper, host, share_token, act_id, level=1):
         return False
 
     # 21014 is rate/requirements, not CF. Reuse one token across wait-waves.
-    # help_account() with cf_token=None buys a new Solverify each call (65x2s).
+    # help_account() with cf_token=None buys a new CapSolver token each call.
     cf_token = get_cf_token_login(WITHDRAW_SITE_KEY, PAGE_URL, quiet=True)
     if not cf_token:
         cf_token = get_cf_token_login(WITHDRAW_SITE_KEY, PAGE_URL, quiet=True)
@@ -19033,11 +19033,11 @@ def ap_deposit_accounts(accounts, concurrent, used_ips, ip_lock, auto_pay=True):
     return credited
 
 def _invite_pair_waves(pairs, act_id, used_ips, ip_lock, cfg, err_tag="invite"):
-    """2 pairs/wave = 4 help CF under _SV_SEM(4). Returns pairs that did not both claim."""
+    """Up to 8 pairs/wave = 16 help CF under _CAP_SEM(16). Returns pairs that did not both claim."""
     failed = []
     if not pairs:
         return failed
-    wave_n = 2
+    wave_n = min(8, len(pairs))
     for i in range(0, len(pairs), wave_n):
         chunk = pairs[i:i + wave_n]
         workers = max(1, min(len(chunk), wave_n))
@@ -19903,7 +19903,7 @@ def check_hwid():
         print(f"{C.R}Activation check failed: {e}{C.END}")
         return False
 
-VERSION = "1.0.78"
+VERSION = "1.0.79"
 VERSION_URL = "https://raw.githubusercontent.com/tektekthird-svg/ptallow/main/version.txt"
 UPDATE_URL = "https://raw.githubusercontent.com/tektekthird-svg/ptallow/main/justine_pogi.py"
 EVO_MODULE_URL = "https://raw.githubusercontent.com/tektekthird-svg/ptallow/main/evo_baccarat.py"
