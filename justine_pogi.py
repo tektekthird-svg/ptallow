@@ -20,6 +20,7 @@ import subprocess
 import atexit
 import copy
 import functools
+import contextlib
 urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
 from datetime import datetime, timedelta, timezone
 from concurrent.futures import ThreadPoolExecutor, as_completed
@@ -405,6 +406,32 @@ _pp_launch_gate = _PpLaunchGate(3)
 _pp_game_launch_gate = _PpLaunchGate(8, "Local\\JustinePPLaunch8")
 _account_file_lock = __import__("threading").RLock()
 _accounts_json_cache = {"mtime_ns": None, "data": None}
+
+
+@contextlib.contextmanager
+def _cross_process_account_lock():
+    path = os.path.abspath(ACCOUNTS_JSON + ".lock")
+    with open(path, "a+b") as handle:
+        if os.name == "nt":
+            import msvcrt
+            handle.seek(0, os.SEEK_END)
+            if handle.tell() == 0:
+                handle.write(b"\0")
+                handle.flush()
+            handle.seek(0)
+            msvcrt.locking(handle.fileno(), msvcrt.LK_LOCK, 1)
+            try:
+                yield
+            finally:
+                handle.seek(0)
+                msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
+        else:
+            import fcntl
+            fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
+            try:
+                yield
+            finally:
+                fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
 _ap_print_lock = __import__("threading").RLock()
 _otp_input_lock = __import__("threading").Lock()
 _ap_log_lock = __import__("threading").Lock()
@@ -2841,7 +2868,7 @@ def save_numberkumag(nums):
 
 def append_numberkumag(phone):
     """Numbers only, no token. 16 per Batch N. Thread-safe rewrite."""
-    with _account_file_lock:
+    with _account_file_lock, _cross_process_account_lock():
         nums = load_numberkumag()
         short = _numberkumag_short(phone)
         if len(short) < 10:
@@ -2855,16 +2882,15 @@ def append_numberkumag(phone):
 
 def save_account(phone, password, token, user_id, device_id):
     line = f"{phone}|{password}|{token}|{user_id}|{device_id}|{datetime.now().strftime('%Y-%m-%d %H:%M:%S')}\n"
-    with _account_file_lock:
+    with _account_file_lock, _cross_process_account_lock():
         with open(ACCOUNTS_FILE, "a", encoding="utf-8") as f:
             f.write(line)
-    # Also update JSON
-    update_account_json(phone, token=token, password=password, did=device_id)
+        _update_account_json_unlocked(phone, token=token, password=password, did=device_id)
     set_login_count(phone, 1)
 
 def save_token(phone, password, token, user_id, device_id):
     line = f"{phone}:{password}|{token}|{user_id}|{device_id}|{datetime.now().strftime('%Y-%m-%d %H:%M:%S')}\n"
-    with _account_file_lock:
+    with _account_file_lock, _cross_process_account_lock():
         with open(TOKENS_FILE, "a", encoding="utf-8") as f:
             f.write(line)
 
@@ -2886,12 +2912,14 @@ def save_session(phone, session, token, suid, device_id):
         "device_id": device_id,
         "cookies": cookies,
     }
-    with _account_file_lock:
+    with _account_file_lock, _cross_process_account_lock():
         for name in _session_name_candidates(phone):
             path = os.path.join(SESSIONS_DIR, f"{name}.json")
-            with open(path, "w") as f:
+            temporary = path + ".%s.%s.tmp" % (os.getpid(), threading.get_ident())
+            with open(temporary, "w", encoding="utf-8") as f:
                 json.dump(data, f)
-    update_account_json(phone, token=token, did=device_id, suid=suid)
+            os.replace(temporary, path)
+        _update_account_json_unlocked(phone, token=token, did=device_id, suid=suid)
 
 def _session_name_candidates(phone):
     pk = phone_key(phone)
@@ -2910,15 +2938,16 @@ def _session_name_candidates(phone):
 
 
 def load_session(phone):
-    for name in _session_name_candidates(phone):
-        path = os.path.join(SESSIONS_DIR, f"{name}.json")
-        if not os.path.exists(path):
-            continue
-        try:
-            with open(path) as f:
-                return json.load(f)
-        except Exception:
-            continue
+    with _account_file_lock, _cross_process_account_lock():
+        for name in _session_name_candidates(phone):
+            path = os.path.join(SESSIONS_DIR, f"{name}.json")
+            if not os.path.exists(path):
+                continue
+            try:
+                with open(path, encoding="utf-8") as f:
+                    return json.load(f)
+            except Exception:
+                continue
     return None
 
 
@@ -2926,20 +2955,21 @@ def load_session_candidates(phone):
     """All saved session variants. 0-prefix first (pre-CF token), then 10-digit."""
     found = []
     seen_tok = set()
-    for name in _session_name_candidates(phone):
-        path = os.path.join(SESSIONS_DIR, f"{name}.json")
-        if not os.path.exists(path):
-            continue
-        try:
-            with open(path, encoding="utf-8") as f:
-                data = json.load(f)
-        except Exception:
-            continue
-        tok = data.get("token") or ""
-        if not tok or tok in seen_tok:
-            continue
-        seen_tok.add(tok)
-        found.append(data)
+    with _account_file_lock, _cross_process_account_lock():
+        for name in _session_name_candidates(phone):
+            path = os.path.join(SESSIONS_DIR, f"{name}.json")
+            if not os.path.exists(path):
+                continue
+            try:
+                with open(path, encoding="utf-8") as f:
+                    data = json.load(f)
+            except Exception:
+                continue
+            tok = data.get("token") or ""
+            if not tok or tok in seen_tok:
+                continue
+            seen_tok.add(tok)
+            found.append(data)
     return found
 
 def account_logins(phone):
@@ -2950,8 +2980,8 @@ def account_logins(phone):
         return 0
 
 def set_login_count(phone, n):
-    with _account_file_lock:
-        data = load_accounts_json()
+    with _account_file_lock, _cross_process_account_lock():
+        data = _load_accounts_json_unlocked()
         key = phone_no_zero(phone)
         row = data.get(key) or {}
         try:
@@ -2961,10 +2991,10 @@ def set_login_count(phone, n):
         if n > cur:
             row["logins"] = n
             data[key] = row
-            save_accounts_json(data)
+            _save_accounts_json_unlocked(data)
 
 def load_accounts():
-    with _account_file_lock:
+    with _account_file_lock, _cross_process_account_lock():
         if not os.path.exists(ACCOUNTS_FILE):
             return []
         accounts = []
@@ -2985,39 +3015,49 @@ def load_accounts():
         return accounts
 
 
+def _save_accounts_json_unlocked(accounts_dict):
+    temporary = ACCOUNTS_JSON + ".%s.%s.tmp" % (os.getpid(), threading.get_ident())
+    with open(temporary, "w", encoding="utf-8") as f:
+        json.dump(accounts_dict, f, indent=2)
+    os.replace(temporary, ACCOUNTS_JSON)
+    try:
+        mtime_ns = os.stat(ACCOUNTS_JSON).st_mtime_ns
+    except OSError:
+        mtime_ns = None
+    _accounts_json_cache["mtime_ns"] = mtime_ns
+    _accounts_json_cache["data"] = copy.deepcopy(accounts_dict)
+
+
 def save_accounts_json(accounts_dict):
     """Save accounts in friend's JSON format."""
-    with _account_file_lock:
-        with open(ACCOUNTS_JSON, "w", encoding="utf-8") as f:
-            json.dump(accounts_dict, f, indent=2)
+    with _account_file_lock, _cross_process_account_lock():
+        _save_accounts_json_unlocked(accounts_dict)
+
+
+def _load_accounts_json_unlocked():
+    try:
+        mtime_ns = os.stat(ACCOUNTS_JSON).st_mtime_ns
+    except OSError:
+        mtime_ns = None
+    cached = _accounts_json_cache["data"]
+    if cached is not None and mtime_ns == _accounts_json_cache["mtime_ns"]:
+        return copy.deepcopy(cached)
+    data = {}
+    if mtime_ns is not None:
         try:
-            mtime_ns = os.stat(ACCOUNTS_JSON).st_mtime_ns
-        except OSError:
-            mtime_ns = None
-        _accounts_json_cache["mtime_ns"] = mtime_ns
-        _accounts_json_cache["data"] = copy.deepcopy(accounts_dict)
+            with open(ACCOUNTS_JSON, "r", encoding="utf-8") as f:
+                data = json.load(f)
+        except Exception:
+            data = {}
+    _accounts_json_cache["mtime_ns"] = mtime_ns
+    _accounts_json_cache["data"] = copy.deepcopy(data)
+    return data
 
 
 def load_accounts_json():
     """Load accounts from JSON format. Returns dict keyed by phone."""
-    with _account_file_lock:
-        try:
-            mtime_ns = os.stat(ACCOUNTS_JSON).st_mtime_ns
-        except OSError:
-            mtime_ns = None
-        cached = _accounts_json_cache["data"]
-        if cached is not None and mtime_ns == _accounts_json_cache["mtime_ns"]:
-            return copy.deepcopy(cached)
-        data = {}
-        if mtime_ns is not None:
-            try:
-                with open(ACCOUNTS_JSON, "r", encoding="utf-8") as f:
-                    data = json.load(f)
-            except Exception:
-                data = {}
-        _accounts_json_cache["mtime_ns"] = mtime_ns
-        _accounts_json_cache["data"] = copy.deepcopy(data)
-        return data
+    with _account_file_lock, _cross_process_account_lock():
+        return _load_accounts_json_unlocked()
 
 
 def _apply_account_json(data, phone, token=None, password=None, balance=None, did=None, suid=None, extra=None):
@@ -3039,20 +3079,24 @@ def _apply_account_json(data, phone, token=None, password=None, balance=None, di
                 row[k] = v
 
 
+def _update_account_json_unlocked(phone, token=None, password=None, balance=None, did=None, suid=None, extra=None):
+    data = _load_accounts_json_unlocked()
+    _apply_account_json(data, phone, token, password, balance, did, suid, extra)
+    _save_accounts_json_unlocked(data)
+
+
 def update_account_json(phone, token=None, password=None, balance=None, did=None, suid=None, extra=None):
     """Update or add one account in JSON file."""
-    with _account_file_lock:
-        data = load_accounts_json()
-        _apply_account_json(data, phone, token, password, balance, did, suid, extra)
-        save_accounts_json(data)
+    with _account_file_lock, _cross_process_account_lock():
+        _update_account_json_unlocked(phone, token, password, balance, did, suid, extra)
 
 
 def update_accounts_json(changes):
     """Apply independent account changes with one read and one write."""
     if not changes:
         return
-    with _account_file_lock:
-        data = load_accounts_json()
+    with _account_file_lock, _cross_process_account_lock():
+        data = _load_accounts_json_unlocked()
         for phone, fields in changes.items():
             fields = fields or {}
             _apply_account_json(
@@ -3065,7 +3109,7 @@ def update_accounts_json(changes):
                 suid=fields.get("suid"),
                 extra=fields.get("extra"),
             )
-        save_accounts_json(data)
+        _save_accounts_json_unlocked(data)
 
 def export_accounts_to_json():
     """Convert accounts.txt to accounts.json format."""
@@ -3855,8 +3899,7 @@ def run_test_download_app_bonus(cfg):
         print(f"{C.R}No accounts{C.END}")
         return
     missing_pw = sum(1 for _, pw in parsed if not pw)
-    saved_pw = last_saved_password() or DEFAULT_LOGIN_PW
-    fill = prompt_login_passwords(missing_pw=missing_pw, default=saved_pw)
+    fill = prompt_login_passwords(missing_pw=missing_pw, default=DEFAULT_LOGIN_PW)
     pairs = [(p, pw or fill) for p, pw in parsed]
     used_ips = set()
     ip_lock = threading.Lock()
@@ -8774,7 +8817,7 @@ def run_redeposit_mode(cfg):
         print(f"{C.R}No accounts{C.END}")
         return []
     missing_pw = sum(1 for _, password in pairs if not (password or "").strip())
-    fill = prompt_login_passwords(missing_pw=missing_pw, default=last_saved_password() or DEFAULT_LOGIN_PW)
+    fill = prompt_login_passwords(missing_pw=missing_pw, default=DEFAULT_LOGIN_PW)
     pairs = [(phone, password or fill) for phone, password in pairs]
     try:
         amount = int(input(f"{C.C}Deposit amount (110): {C.END}").strip() or "110")
@@ -8899,7 +8942,7 @@ def run_deposit10_mode(cfg):
         print(f"{C.R}No accounts{C.END}")
         return
     missing_pw = sum(1 for _, pw in pairs if not (pw or "").strip())
-    fill = prompt_login_passwords(missing_pw=missing_pw, default=last_saved_password() or DEFAULT_LOGIN_PW)
+    fill = prompt_login_passwords(missing_pw=missing_pw, default=DEFAULT_LOGIN_PW)
     pairs = [(p, pw or fill) for p, pw in pairs]
     try:
         default_w = min(16, len(pairs))
@@ -18453,8 +18496,7 @@ def _ap_paste_accounts(pyramid="coin_toss"):
         print(f"{C.R}No accounts{C.END}")
         return []
     missing_pw = sum(1 for _, pw in parsed if not pw)
-    saved_pw = last_saved_password() or DEFAULT_LOGIN_PW
-    fill_pass = prompt_login_passwords(missing_pw=missing_pw, default=saved_pw)
+    fill_pass = prompt_login_passwords(missing_pw=missing_pw, default=DEFAULT_LOGIN_PW)
     parsed = [(p, pw if pw else fill_pass) for p, pw in parsed]
     print(f"{C.G}{len(parsed)} accounts ready{C.END}")
     return parsed
@@ -18905,7 +18947,7 @@ def run_tarya_mode(cfg):
         print(f"{C.R}No accounts{C.END}")
         return
     missing_pw = sum(1 for _, pw in pairs if not (pw or "").strip())
-    fill = prompt_login_passwords(missing_pw=missing_pw, default=last_saved_password() or DEFAULT_LOGIN_PW)
+    fill = prompt_login_passwords(missing_pw=missing_pw, default=DEFAULT_LOGIN_PW)
     pairs = [(p, pw or fill) for p, pw in pairs]
     auto_ans = input(f"{C.C}Auto pay via PayMongo? [y/N]: {C.END}").strip().lower()
     auto_pay = auto_ans in ("y", "yes")
@@ -19393,8 +19435,7 @@ def _ld_paste_accounts(native=False):
         print(f"{C.R}No accounts{C.END}")
         return []
     missing_pw = sum(1 for _, pw in parsed if not pw)
-    saved_pw = last_saved_password() or DEFAULT_LOGIN_PW
-    fill = prompt_login_passwords(missing_pw=missing_pw, default=saved_pw)
+    fill = prompt_login_passwords(missing_pw=missing_pw, default=DEFAULT_LOGIN_PW)
     pairs = [(p, pw or fill) for p, pw in parsed]
     print(f"{C.G}{len(pairs)} accounts ready{C.END}")
     return pairs
@@ -19903,7 +19944,7 @@ def check_hwid():
         print(f"{C.R}Activation check failed: {e}{C.END}")
         return False
 
-VERSION = "1.0.79"
+VERSION = "1.0.80"
 VERSION_URL = "https://raw.githubusercontent.com/tektekthird-svg/ptallow/main/version.txt"
 UPDATE_URL = "https://raw.githubusercontent.com/tektekthird-svg/ptallow/main/justine_pogi.py"
 EVO_MODULE_URL = "https://raw.githubusercontent.com/tektekthird-svg/ptallow/main/evo_baccarat.py"
