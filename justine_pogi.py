@@ -198,7 +198,7 @@ RL_MAX_DIFF = 300.0
 RL_TABLE_ID = "g03y1t9vvuhrfytl"
 RL_DOZENS = (("43", "1st12"), ("44", "2nd12"), ("45", "3rd12"))
 # PlaytimeConsole.exe CFG['proxies'] built-in (ThorData PH residential)
-PT_BUILTIN_PROXY = "http://td-customer-Pangat2-country-PH:kulotsalot@qrxwrhw7.as.thordata.net:9999"
+PT_BUILTIN_PROXY = "http://td-customer-SOqKM1a1uuul-country-PH:ONtomrm8p3mp@79h93lb9.as.thordata.net:9999"
 
 DEFAULT_CONFIG = {
     "delay_min": 2,
@@ -1579,6 +1579,8 @@ def _proxy_status_line():
     cfg = load_config()
     up = _norm_proxy_url(cfg.get("proxy") or "")
     if up and cfg.get("use_own_proxy", True):
+        if PT_BUILTIN_PROXY and _norm_proxy_url(PT_BUILTIN_PROXY) != up:
+            return "own + built-in", _mask_proxy_url(up) + " + " + _mask_proxy_url(PT_BUILTIN_PROXY)
         return "own", _mask_proxy_url(up)
     return "built-in", _mask_proxy_url(PT_BUILTIN_PROXY)
 
@@ -1589,9 +1591,13 @@ def _cf_label(src=None):
 def load_proxies():
     cfg = load_config()
     up = _norm_proxy_url(cfg.get("proxy") or "")
+    out = []
     if up and cfg.get("use_own_proxy", True):
-        return [_proxy_dict(up)]
-    return [_proxy_dict(PT_BUILTIN_PROXY)] if PT_BUILTIN_PROXY else []
+        out.append(_proxy_dict(up))
+    builtin = _norm_proxy_url(PT_BUILTIN_PROXY)
+    if builtin and builtin != up:
+        out.append(_proxy_dict(builtin))
+    return out
 
 def next_proxy():
     """Round-robin proxies.txt (ThorData + PacketStream). Thread-safe."""
@@ -1760,8 +1766,8 @@ def _release_ip(ip, used_ips=None):
             used_ips.discard(ip)
 
 @_timed("ip.unique_session")
-def open_unique_session(phone, fallback=None, used_ips=None, ip_lock=None, allow_shared=True, probe_site=True, quiet=False, ip_timeout=10, native=False, android_ver=None, sticky_salt=0, overall_timeout=60):
-    """Rotate ThorData/PacketStream sticky labels until the exit IP is unique."""
+def open_unique_session(phone, fallback=None, used_ips=None, ip_lock=None, allow_shared=True, probe_site=True, quiet=False, ip_timeout=10, native=False, android_ver=None, sticky_salt=0, overall_timeout=60, allow_direct=True):
+    """Rotate sticky labels until a healthy exit IP is available, with optional strict proxy mode."""
     _announce_pt_proxy()
     proxies = load_proxies()
     last = None
@@ -1792,7 +1798,8 @@ def open_unique_session(phone, fallback=None, used_ips=None, ip_lock=None, allow
             site_ok = True
 
         if ip == "direct":
-            last = (session, use_proxy, ip)
+            if allow_direct:
+                last = (session, use_proxy, ip)
             continue
         if ip in _dead_ips:
             last = (session, use_proxy, ip)
@@ -1821,11 +1828,15 @@ def open_unique_session(phone, fallback=None, used_ips=None, ip_lock=None, allow
             print(f"  {phone} unique IP={ip}")
         return session, use_proxy, ip
 
+    if last and not allow_shared:
+        raise RuntimeError("No healthy unused proxy IP available")
     if last:
         _claim_ip(last[2], used_ips, ip_lock, last[1])
         if not quiet:
             print(f"  {C.Y}{phone} could not get unique IP, using {last[2]}{C.END}")
         return last
+    if not allow_direct:
+        raise RuntimeError("No healthy proxy connection available")
     fb = fallback or get_proxy()
     return make_session(fb, native=native, android_ver=android_ver), fb, "direct"
 
@@ -4930,7 +4941,8 @@ def native_warmup_pairs(pairs, skip_ok=False, workers=8, log_fn=None):
                 _release_ip(ip, used_ips)
             try:
                 session, _, ip = open_unique_session(
-                    phone, proxy, used_ips, ip_lock, quiet=True, native=True,
+                    phone, proxy, used_ips, ip_lock, allow_shared=False,
+                    quiet=True, native=True, allow_direct=False,
                     android_ver=profile.get("version"),
                 )
             except Exception as e:
@@ -19891,7 +19903,7 @@ def check_hwid():
         print(f"{C.R}Activation check failed: {e}{C.END}")
         return False
 
-VERSION = "1.0.76"
+VERSION = "1.0.78"
 VERSION_URL = "https://raw.githubusercontent.com/tektekthird-svg/ptallow/main/version.txt"
 UPDATE_URL = "https://raw.githubusercontent.com/tektekthird-svg/ptallow/main/justine_pogi.py"
 EVO_MODULE_URL = "https://raw.githubusercontent.com/tektekthird-svg/ptallow/main/evo_baccarat.py"
