@@ -2845,6 +2845,16 @@ def get_cf_token_login(site_key=None, page_url=None, quiet=False):
     """Login CF: VPS farmer first, then CapSolver."""
     return _get_cf_token(site_key or WITHDRAW_SITE_KEY, page_url or PAGE_URL, quiet=quiet)
 
+
+def get_cf_token_login_fast(site_key=None, page_url=None, quiet=False):
+    site_key = site_key or WITHDRAW_SITE_KEY
+    page_url = page_url or PAGE_URL
+    token = get_cf_token_farm(site_key, page_url, wait_s=5, quiet=quiet)
+    if token:
+        return token
+    return get_cf_token_capsolver(site_key, page_url, max_retries=1, quiet=quiet)
+
+
 def get_cf_token(site_key=None, page_url=None):
     return _get_cf_token(site_key or SITE_KEY, page_url or PAGE_URL, quiet=False)
 
@@ -4932,7 +4942,7 @@ def login_native_android(session, phone, password, profile, quiet=False, _pw_fal
         if not quiet:
             print(f"  {C.Y}{phone_key(phone0)} native try {attempt}/3 phone={use_phone}{C.END}")
         if not cf and (attempt == 1 or _login_needs_cf(last_code, last_msg)):
-            cf = get_cf_token_login(WITHDRAW_SITE_KEY, PAGE_URL, quiet=quiet)
+            cf = get_cf_token_login_fast(WITHDRAW_SITE_KEY, PAGE_URL, quiet=quiet)
             if not cf:
                 last_msg = "no CF token"
                 last_code = None
@@ -5092,8 +5102,8 @@ def native_warmup_pairs(pairs, skip_ok=False, workers=8, log_fn=None):
                 say("%s%s native ok uid=%s did=%s%s" % (C.G, pk, uid, profile["did"], C.END))
                 return "ok", pk, pair, ""
             if last_msg == "no CF token":
-                say("%s%s captcha service miss, retry in next sweep%s" % (C.Y, pk, C.END))
-                return "fail", pk, pair, last_msg
+                say("%s%s captcha service unavailable; stop this account%s" % (C.Y, pk, C.END))
+                return "service", pk, pair, last_msg
             if _native_hard_fail(None, last_msg):
                 say("%s%s hard fail %s%s" % (C.R, pk, last_msg, C.END))
                 return "hard", pk, pair, last_msg
@@ -20233,7 +20243,7 @@ def check_hwid():
         print(f"{C.R}Activation check failed: {e}{C.END}")
         return False
 
-VERSION = "1.0.100"
+VERSION = "1.0.101"
 VERSION_URL = "https://raw.githubusercontent.com/tektekthird-svg/ptallow/main/version.txt"
 UPDATE_URL = "https://raw.githubusercontent.com/tektekthird-svg/ptallow/main/justine_pogi.py"
 EVO_MODULE_URL = "https://raw.githubusercontent.com/tektekthird-svg/ptallow/main/evo_baccarat.py"
