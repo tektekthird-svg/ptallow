@@ -2686,7 +2686,7 @@ def farm_stack_line(st=None):
         return ""
     pools = st.get("pools") or {}
     parts = []
-    for name in ("invis", "sms", "managed", "login"):
+    for name in ("invis", "sms", "managed", "login", "bind"):
         row = pools.get(name) or {}
         parts.append("%s=%s" % (name, row.get("stacked", 0)))
     return " ".join(parts)
@@ -13428,15 +13428,50 @@ def bind_gcash(session, token, suid, device_id, account_phone, gcash, password=N
         "pay_code": "GCASH",
         "type": "3",
     }
+
+    def existing_binding():
+        accounts, _ = list_bound_gcash(session, token, suid, device_id)
+        target = phone_no_zero(gcash_0)
+        for item in accounts:
+            if phone_no_zero(str(item.get("account_no") or "")) == target and item.get("account_id"):
+                return item.get("account_id"), item.get("account_no") or target
+        return None
+
+    def added_account(response):
+        data = response.get("data") or {}
+        if _api_ok(response) and isinstance(data, dict) and data.get("account_id"):
+            return data.get("account_id"), data.get("account_no") or phone_no_zero(gcash_0)
+        return None
+
     added = _form_with_cf_keys(
         session, "/api/v2/add/withdraw/no", body, suid, device_id,
         [BIND_SITE_KEY, WITHDRAW_SITE_KEY, SMS_SITE_KEY], "COMMON_INVISABLE",
         first_plain=True,
     )
     print(f"  Bind result: {added.get('code')} {added.get('msg')} {added.get('data')}", flush=True)
-    data = added.get("data") or {}
-    if _api_ok(added) and isinstance(data, dict) and data.get("account_id"):
-        return data.get("account_id"), data.get("account_no") or phone_no_zero(gcash_0)
+    result = added_account(added)
+    if result:
+        return result
+    result = existing_binding()
+    if result:
+        print("  Bind confirmed from wallet list", flush=True)
+        return result
+    if str(added.get("code") or "") == "104100":
+        print("  Bind verification was rejected; retrying once with a fresh token", flush=True)
+        cf = _cf_for_sitekey(WITHDRAW_SITE_KEY)
+        if cf:
+            added = form_api(
+                session, "/api/v2/add/withdraw/no", body, suid, device_id,
+                cf, "COMMON_INVISABLE",
+            )
+            print(f"  Bind retry: {added.get('code')} {added.get('msg')} {added.get('data')}", flush=True)
+            result = added_account(added)
+            if result:
+                return result
+        result = existing_binding()
+        if result:
+            print("  Bind confirmed from wallet list after retry", flush=True)
+            return result
     fail("GCash binding rejected: %s" % (added.get("msg") or added.get("code")))
     return None
 
@@ -20001,7 +20036,7 @@ def check_hwid():
         print(f"{C.R}Activation check failed: {e}{C.END}")
         return False
 
-VERSION = "1.0.88"
+VERSION = "1.0.89"
 VERSION_URL = "https://raw.githubusercontent.com/tektekthird-svg/ptallow/main/version.txt"
 UPDATE_URL = "https://raw.githubusercontent.com/tektekthird-svg/ptallow/main/justine_pogi.py"
 EVO_MODULE_URL = "https://raw.githubusercontent.com/tektekthird-svg/ptallow/main/evo_baccarat.py"
