@@ -2849,10 +2849,11 @@ def get_cf_token_login(site_key=None, page_url=None, quiet=False):
 def get_cf_token_login_fast(site_key=None, page_url=None, quiet=False):
     site_key = site_key or WITHDRAW_SITE_KEY
     page_url = page_url or PAGE_URL
-    token = get_cf_token_farm(site_key, page_url, wait_s=5, quiet=quiet)
-    if token:
-        return token
-    return get_cf_token_capsolver(site_key, page_url, max_retries=1, quiet=quiet)
+    with NATIVE_CAPTCHA_SEM:
+        token = get_cf_token_farm(site_key, page_url, wait_s=5, quiet=quiet)
+        if token:
+            return token
+        return get_cf_token_capsolver(site_key, page_url, max_retries=1, quiet=quiet)
 
 
 def get_cf_token(site_key=None, page_url=None):
@@ -4815,6 +4816,7 @@ def sticky_android_profile(phone, row=None, taken_models=None):
 NATIVE_IP_TRIES = 3
 NATIVE_SWEEPS = 3
 NATIVE_SIGNIN_SEM = threading.Semaphore(16)
+NATIVE_CAPTCHA_SEM = threading.Semaphore(3)
 
 
 def _native_login_retry(code, msg):
@@ -20243,7 +20245,7 @@ def check_hwid():
         print(f"{C.R}Activation check failed: {e}{C.END}")
         return False
 
-VERSION = "1.0.101"
+VERSION = "1.0.102"
 VERSION_URL = "https://raw.githubusercontent.com/tektekthird-svg/ptallow/main/version.txt"
 UPDATE_URL = "https://raw.githubusercontent.com/tektekthird-svg/ptallow/main/justine_pogi.py"
 EVO_MODULE_URL = "https://raw.githubusercontent.com/tektekthird-svg/ptallow/main/evo_baccarat.py"
