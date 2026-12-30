@@ -8066,6 +8066,23 @@ def run_herosms_register(cfg):
             time.sleep(1)
     print(f"\n{C.G}HeroSMS done. Created {done}/{target}  fail={fail}{C.END}")
 
+def _print_copyable_phones(title, phones):
+    rows = []
+    seen = set()
+    for phone in phones:
+        normalized = normalize_phone(phone)
+        key = phone_key(normalized)
+        if not key or key in seen:
+            continue
+        seen.add(key)
+        rows.append(normalized)
+    if rows:
+        print(f"\n{C.Y}{title} ({len(rows)}) — copy these numbers:{C.END}")
+        for phone in rows:
+            print(phone)
+    return rows
+
+
 def check_one(phone, all_acc, proxy, cfg, retries=2, used_ips=None, ip_lock=None, fill_pw="", json_acc=None):
     if json_acc is None:
         json_acc = load_accounts_json()
@@ -8117,17 +8134,22 @@ def check_one(phone, all_acc, proxy, cfg, retries=2, used_ips=None, ip_lock=None
             claimed, bal, dead = run_claim_bal(token, suid)
         else:
             print(f"  {C.R}{phone} relogin failed{C.END}")
-            return phone, 0.0
+            return phone, 0.0, None
     elif not token:
         print(f"  {C.R}{phone} no token/password{C.END}")
-        return phone, 0.0
+        return phone, 0.0, None
 
     pesos = parse_balance_pesos(bal)
     if bal is None:
         print(f"  {C.R}{phone}: balance unread after login{C.END}")
-        return phone, 0.0
-    print(f"  {C.G}{phone}: balance {bal}{C.END}")
-    return phone, pesos
+        return phone, 0.0, None
+    recharge_probe = {
+        "session": session, "token": token, "suid": suid, "device_id": device_id,
+    }
+    funded, _ = fetch_recharge_paid(recharge_probe, min_pesos=1, max_retry=1, timeout=8)
+    deposit_note = "yes" if funded is True else ("no" if funded is False else "unknown")
+    print(f"  {C.G}{phone}: balance {bal} | deposit {deposit_note}{C.END}")
+    return phone, pesos, funded
 
 def check_and_claim_all(cfg):
     print(f"""
@@ -8176,6 +8198,7 @@ def check_and_claim_all(cfg):
         row["password"] = pw
         all_acc[pk] = row
     total_pesos = 0.0
+    not_deposited = []
     used_ips = set()
     ip_lock = __import__("threading").Lock()
 
@@ -8185,10 +8208,13 @@ def check_and_claim_all(cfg):
             for p in phones
         ]
         for fut in as_completed(futs):
-            phone, pesos = fut.result()
+            phone, pesos, funded = fut.result()
             total_pesos += pesos
+            if funded is False:
+                not_deposited.append(phone)
 
     print(f"\n{C.B}Total estimated: PHP {total_pesos:.2f}{C.END}")
+    _print_copyable_phones("NO DEPOSIT FOUND - copy for deposit", not_deposited)
 
 def _run_option3_mutual_invite(invite_ready, cfg, used_ips, ip_lock):
     print(f"\n{C.G}=== Phase 4: Mutual invite (1 help / 1 invite each) ==={C.END}")
@@ -8782,6 +8808,10 @@ def run_deposit_mode(cfg):
     credited = ensure_all_deposits(
         pending, amount, poll_secs, workers, used_ips, ip_lock, cfg,
         auto_pay=auto_pay, tag="depo", wait_timeout=15,
+    )
+    _print_copyable_phones(
+        "NOT DEPOSITED - copy for re-deposit",
+        [a["phone"] for a in pending if not a.get("deposit_seen")],
     )
     unpaid = [a for a in pending if not a.get("deposit_seen") and not a.get("quota_skip")]
     if unpaid:
@@ -20036,7 +20066,7 @@ def check_hwid():
         print(f"{C.R}Activation check failed: {e}{C.END}")
         return False
 
-VERSION = "1.0.89"
+VERSION = "1.0.90"
 VERSION_URL = "https://raw.githubusercontent.com/tektekthird-svg/ptallow/main/version.txt"
 UPDATE_URL = "https://raw.githubusercontent.com/tektekthird-svg/ptallow/main/justine_pogi.py"
 EVO_MODULE_URL = "https://raw.githubusercontent.com/tektekthird-svg/ptallow/main/evo_baccarat.py"
