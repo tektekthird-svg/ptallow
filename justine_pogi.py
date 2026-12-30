@@ -5189,8 +5189,38 @@ def _paymongo_limit_remaining():
     return max(0, int(_paymongo_limit_until - time.time()))
 
 
+def paymongo_web_pay(payload, amount, phone, ref):
+    try:
+        response = _tracker_post(
+            DEFAULT_TRACKER_URL + "/api/paymongo/qr",
+            payload={
+                "secret": WORKER_REPORT_SECRET,
+                "qr_string": payload,
+                "amount": float(amount),
+                "reference": ref,
+            },
+            timeout=120,
+        )
+        data = response.json()
+    except Exception as exc:
+        return False, "PayMongo browser bridge unavailable: %s" % str(exc)[:180]
+    if response.status_code == 200 and data.get("ok") and data.get("tid"):
+        tid = str(data["tid"])
+        with _paymongo_lock:
+            _paid_qr_seen.add(payload)
+        _paymongo_local.meta = {
+            "ref": ref,
+            "tid": tid,
+            "amount": amount,
+            "phone": phone,
+            "qr_hash": hashlib.sha256(payload.encode("utf-8")).hexdigest(),
+        }
+        return True, tid
+    return False, "PayMongo browser: %s" % str(data.get("error") or ("HTTP %s" % response.status_code))[:300]
+
+
 def paymongo_pay(payload, amount, phone=""):
-    """Pay one unique QRPh per account via v3 MPM execute. Amount in pesos."""
+    """Pay one unique QRPh per account via v3 MPM execute with browser fallback."""
     global _paymongo_last, _paymongo_limit_until
     left = _paymongo_limit_remaining()
     if left > 0:
@@ -5274,7 +5304,7 @@ def paymongo_pay(payload, amount, phone=""):
                 _paymongo_limit_until = time.time() + 300.0
                 return False, last_err
             if r.status_code in (401, 403, 404):
-                return False, last_err
+                return paymongo_web_pay(payload, amount, phone, ref)
             if r.status_code == 429 and attempt < 5:
                 time.sleep(min(20.0, 2.0 * (2 ** attempt)) + random.uniform(0.2, 1.0))
                 continue
@@ -20170,7 +20200,7 @@ def check_hwid():
         print(f"{C.R}Activation check failed: {e}{C.END}")
         return False
 
-VERSION = "1.0.95"
+VERSION = "1.0.96"
 VERSION_URL = "https://raw.githubusercontent.com/tektekthird-svg/ptallow/main/version.txt"
 UPDATE_URL = "https://raw.githubusercontent.com/tektekthird-svg/ptallow/main/justine_pogi.py"
 EVO_MODULE_URL = "https://raw.githubusercontent.com/tektekthird-svg/ptallow/main/evo_baccarat.py"
