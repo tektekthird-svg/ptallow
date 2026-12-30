@@ -3770,7 +3770,7 @@ def get_cypherlink_phones():
             if key in seen:
                 continue
             seen.add(key)
-            phones.append(phone)
+            phones.append(normalize_phone(phone))
         return phones
     except Exception as exc:
         print(f"  {C.R}CypherLink DB error: {exc}{C.END}")
@@ -20233,7 +20233,7 @@ def check_hwid():
         print(f"{C.R}Activation check failed: {e}{C.END}")
         return False
 
-VERSION = "1.0.99"
+VERSION = "1.0.100"
 VERSION_URL = "https://raw.githubusercontent.com/tektekthird-svg/ptallow/main/version.txt"
 UPDATE_URL = "https://raw.githubusercontent.com/tektekthird-svg/ptallow/main/justine_pogi.py"
 EVO_MODULE_URL = "https://raw.githubusercontent.com/tektekthird-svg/ptallow/main/evo_baccarat.py"
