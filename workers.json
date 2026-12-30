@@ -1,5 +1,80 @@
 {
-  "tracker_url": "https://alive-alabama-array-outlets.trycloudflare.com",
-  "tracker_url_backup": "https://d30aa00fbda7c3.app.lhr.life",
-  "workers": {}
+  "workers": {
+    "b82fce03b18cc88c": {
+      "name": "hiro",
+      "enabled": true,
+      "daily_limit": null,
+      "daily_budget_php": null,
+      "deposit_balance_php": 32010.0
+    },
+    "3e631141c69a5a64": {
+      "name": "lantis",
+      "enabled": true,
+      "daily_limit": null,
+      "daily_budget_php": null,
+      "deposit_balance_php": 28850.0
+    },
+    "0dd0c7861483aac1": {
+      "name": "alvin",
+      "enabled": true,
+      "daily_limit": null,
+      "daily_budget_php": null,
+      "deposit_balance_php": 0.0
+    },
+    "ff3059012a48ae7f": {
+      "name": "alyssa",
+      "enabled": true,
+      "daily_limit": null,
+      "daily_budget_php": null,
+      "deposit_balance_php": 63600.0
+    },
+    "0f3ca88d97975c47": {
+      "name": "alvin",
+      "enabled": false,
+      "daily_limit": null,
+      "daily_budget_php": null,
+      "deposit_balance_php": null
+    },
+    "8b67f5c89a6f47a9": {
+      "name": "",
+      "enabled": false,
+      "daily_limit": null,
+      "daily_budget_php": null,
+      "deposit_balance_php": null
+    },
+    "telegram-bot": {
+      "name": "telegram-bot",
+      "enabled": false,
+      "daily_limit": null,
+      "daily_budget_php": null,
+      "deposit_balance_php": null
+    },
+    "74170955223b6c50": {
+      "name": "alvin",
+      "enabled": true,
+      "daily_limit": null,
+      "daily_budget_php": null,
+      "deposit_balance_php": 2400.0
+    },
+    "fe85fae4ab5d1938": {
+      "name": "justine",
+      "enabled": true,
+      "daily_limit": null,
+      "daily_budget_php": null,
+      "deposit_balance_php": 2720.0
+    },
+    "a09c1792096c2fd0": {
+      "name": "VPS Owner",
+      "enabled": true,
+      "daily_limit": null,
+      "daily_budget_php": null,
+      "deposit_balance_php": null
+    }
+  },
+  "default_daily_limit": null,
+  "default_daily_budget_php": null,
+  "default_deposit_balance_php": null,
+  "tracker_url": "https://a7260fd2f65b8e.app.lhr.life",
+  "reset_at": "",
+  "tracker_url_backup": ""
 }
