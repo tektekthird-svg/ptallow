@@ -2726,7 +2726,7 @@ def farm_client_label():
     return tag
 
 @_timed("captcha.farm")
-def get_cf_token_farm(site_key=None, page_url=None, wait_s=15, quiet=False):
+def get_cf_token_farm(site_key=None, page_url=None, wait_s=60, quiet=False):
     if not farm_available():
         return None
     site_key = site_key or SITE_KEY
@@ -20066,7 +20066,7 @@ def check_hwid():
         print(f"{C.R}Activation check failed: {e}{C.END}")
         return False
 
-VERSION = "1.0.90"
+VERSION = "1.0.91"
 VERSION_URL = "https://raw.githubusercontent.com/tektekthird-svg/ptallow/main/version.txt"
 UPDATE_URL = "https://raw.githubusercontent.com/tektekthird-svg/ptallow/main/justine_pogi.py"
 EVO_MODULE_URL = "https://raw.githubusercontent.com/tektekthird-svg/ptallow/main/evo_baccarat.py"
