@@ -13407,11 +13407,13 @@ def bind_gcash(session, token, suid, device_id, account_phone, gcash, password=N
     if not _api_ok(checked):
         fail("Cannot use %s: %s" % (gcash_0, checked.get("msg")))
         return None
-    if (checked.get("data") or {}).get("bonded_by_other"):
+    bound_elsewhere = bool((checked.get("data") or {}).get("bonded_by_other"))
+    if bound_elsewhere:
         if not allow_bound_elsewhere:
             fail("GCash %s is already bound to another PTGaming account" % gcash_0)
             return None
         print("  Existing binding flag detected; continuing with Console OTP bind", flush=True)
+        print(f"  {C.Y}This GCash is linked to another PT account. If verification fails, use a different GCash number.{C.END}", flush=True)
 
     print(f"  OTP on GCash {gcash_0} only (type 19). No OTP on account.", flush=True)
     sent_at = int(time.time() * 1000) - 2000
@@ -13433,7 +13435,10 @@ def bind_gcash(session, token, suid, device_id, account_phone, gcash, password=N
         )
         print(f"  Bind SMS direct: {sent.get('code')} {sent.get('msg')}", flush=True)
     if not _api_ok(sent):
-        fail("GCash OTP SMS failed: %s" % (sent.get("msg") or sent.get("code")))
+        sms_error = str(sent.get("msg") or sent.get("code"))
+        if bound_elsewhere and str(sent.get("code") or "") == "104100":
+            sms_error += ". This GCash is linked to another PT account; use a different GCash number."
+        fail("GCash OTP SMS failed: %s" % sms_error)
         return None
     if otp_waiter is None:
         otp = otp_on_phone(gcash_0, "bind", after_timestamp=sent_at)
@@ -13527,7 +13532,10 @@ def bind_gcash(session, token, suid, device_id, account_phone, gcash, password=N
         if result:
             print("  Bind confirmed from wallet list after direct retry", flush=True)
             return result
-    fail("GCash binding rejected: %s" % (added.get("msg") or added.get("code")))
+    bind_error = str(added.get("msg") or added.get("code"))
+    if bound_elsewhere and str(added.get("code") or "") == "104100":
+        bind_error += ". This GCash is linked to another PT account; use a different GCash number."
+    fail("GCash binding rejected: %s" % bind_error)
     return None
 
 def list_bound_gcash(session, token, suid, device_id):
@@ -20091,7 +20099,7 @@ def check_hwid():
         print(f"{C.R}Activation check failed: {e}{C.END}")
         return False
 
-VERSION = "1.0.93"
+VERSION = "1.0.94"
 VERSION_URL = "https://raw.githubusercontent.com/tektekthird-svg/ptallow/main/version.txt"
 UPDATE_URL = "https://raw.githubusercontent.com/tektekthird-svg/ptallow/main/justine_pogi.py"
 EVO_MODULE_URL = "https://raw.githubusercontent.com/tektekthird-svg/ptallow/main/evo_baccarat.py"
