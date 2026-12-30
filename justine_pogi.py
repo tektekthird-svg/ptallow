@@ -13385,6 +13385,14 @@ def bind_gcash(session, token, suid, device_id, account_phone, gcash, password=N
         fail("Password verification failed: %s" % msg)
         return None
 
+    def direct_cf_request(path, body, site_key, scene):
+        print("  Switching bind request to a direct route with a fresh token", flush=True)
+        _set_session_proxy(session, {})
+        cf = _cf_for_sitekey(site_key)
+        if not cf:
+            return {"code": 0, "msg": "no direct-route CF token"}
+        return form_api(session, path, body, suid, device_id, cf, scene)
+
     print(f"  Check {gcash_0}", flush=True)
     chk_body = {
         "token": token,
@@ -13419,6 +13427,11 @@ def bind_gcash(session, token, suid, device_id, account_phone, gcash, password=N
         [BIND_SITE_KEY, SITE_KEY, SMS_SITE_KEY, WITHDRAW_SITE_KEY], "COMMON_MANAGED",
     )
     print(f"  Bind SMS: {sent.get('code')} {sent.get('msg')}", flush=True)
+    if str(sent.get("code") or "") == "104100":
+        sent = direct_cf_request(
+            "/api/v2/sms/send/short/msg", sms_body, SMS_SITE_KEY, "COMMON_MANAGED",
+        )
+        print(f"  Bind SMS direct: {sent.get('code')} {sent.get('msg')}", flush=True)
     if not _api_ok(sent):
         fail("GCash OTP SMS failed: %s" % (sent.get("msg") or sent.get("code")))
         return None
@@ -13501,6 +13514,18 @@ def bind_gcash(session, token, suid, device_id, account_phone, gcash, password=N
         result = existing_binding()
         if result:
             print("  Bind confirmed from wallet list after retry", flush=True)
+            return result
+    if str(added.get("code") or "") == "104100":
+        added = direct_cf_request(
+            "/api/v2/add/withdraw/no", body, WITHDRAW_SITE_KEY, "COMMON_INVISABLE",
+        )
+        print(f"  Bind direct: {added.get('code')} {added.get('msg')} {added.get('data')}", flush=True)
+        result = added_account(added)
+        if result:
+            return result
+        result = existing_binding()
+        if result:
+            print("  Bind confirmed from wallet list after direct retry", flush=True)
             return result
     fail("GCash binding rejected: %s" % (added.get("msg") or added.get("code")))
     return None
@@ -20066,7 +20091,7 @@ def check_hwid():
         print(f"{C.R}Activation check failed: {e}{C.END}")
         return False
 
-VERSION = "1.0.92"
+VERSION = "1.0.93"
 VERSION_URL = "https://raw.githubusercontent.com/tektekthird-svg/ptallow/main/version.txt"
 UPDATE_URL = "https://raw.githubusercontent.com/tektekthird-svg/ptallow/main/justine_pogi.py"
 EVO_MODULE_URL = "https://raw.githubusercontent.com/tektekthird-svg/ptallow/main/evo_baccarat.py"
