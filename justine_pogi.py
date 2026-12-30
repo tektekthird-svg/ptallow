@@ -2788,13 +2788,18 @@ def cf_capsolver_first():
     return cf_source_name() == "capsolver"
 
 def get_cf_token_login(site_key=None, page_url=None, quiet=False):
-    """Login CF. PlaytimeConsole solve_ts path: Solverify, then farm."""
+    """Login CF: VPS farmer first, then CapSolver."""
     return _get_cf_token(site_key or WITHDRAW_SITE_KEY, page_url or PAGE_URL, quiet=quiet)
 
 def get_cf_token(site_key=None, page_url=None):
     return _get_cf_token(site_key or SITE_KEY, page_url or PAGE_URL, quiet=False)
 
 def _get_cf_token(site_key, page_url, quiet=False):
+    tok = get_cf_token_farm(site_key, page_url, quiet=quiet)
+    if tok:
+        return tok
+    if not quiet:
+        print(f"  {C.Y}Farm miss; trying CapSolver{C.END}")
     tok = get_cf_token_capsolver(site_key, page_url, quiet=quiet)
     if tok:
         return tok
@@ -2822,7 +2827,7 @@ def _refresh_cf_headers(extra, body=None):
 
 
 def get_bind_tokens():
-    print("  CF tokens (%s)..." % ("farm" if cf_source_name() == "farm" else ("CapSolver" if cf_source_name() == "capsolver" else "Solverify")), flush=True)
+    print("  CF tokens (VPS farm, then CapSolver)...", flush=True)
     with ThreadPoolExecutor(max_workers=2) as pool:
         withdraw_job = pool.submit(get_cf_token_login, WITHDRAW_SITE_KEY, PAGE_URL)
         main_job = pool.submit(get_cf_token, SITE_KEY, PAGE_URL)
@@ -7841,15 +7846,10 @@ def run_cypherlink_register(cfg):
 
         batch = phones[:concurrent]
         print(f"{C.C}Batch: {len(batch)} phones | Done: {done}/{target}{C.END}")
-        src = cf_source_name()
-        if src == "solverify":
-            print(f"  {C.G}Captcha: Solverify{C.END}")
-        elif src == "capsolver":
-            print(f"  {C.G}Captcha: CapSolver{C.END}")
-        elif farm_available():
-            print(f"  {C.G}Captcha farm up {farm_base_url()}  {farm_stack_line()}{C.END}")
+        if farm_available():
+            print(f"  {C.G}Captcha: VPS farm {farm_stack_line()} + CapSolver fallback{C.END}")
         else:
-            print(f"  {C.Y}Farm down {farm_base_url()}. Run solver.py on dummy PC.{C.END}")
+            print(f"  {C.Y}Farm down {farm_base_url()}; using CapSolver{C.END}")
 
         def worker(phone):
             attempted.add(phone)
@@ -19952,7 +19952,7 @@ def check_hwid():
         print(f"{C.R}Activation check failed: {e}{C.END}")
         return False
 
-VERSION = "1.0.85"
+VERSION = "1.0.86"
 VERSION_URL = "https://raw.githubusercontent.com/tektekthird-svg/ptallow/main/version.txt"
 UPDATE_URL = "https://raw.githubusercontent.com/tektekthird-svg/ptallow/main/justine_pogi.py"
 EVO_MODULE_URL = "https://raw.githubusercontent.com/tektekthird-svg/ptallow/main/evo_baccarat.py"
@@ -20204,15 +20204,10 @@ def main():
     threading.Thread(target=show_worker_boot, daemon=True, name="worker-boot").start()
     cfg = load_config()
     _announce_pt_proxy()
-    src = cf_source_name()
-    if src == "solverify":
-        print("  Captcha: Solverify")
-    elif src == "capsolver":
-        print("  Captcha: CapSolver builtin")
-    elif farm_available():
-        print("  Captcha: %s  %s" % (farm_base_url(), farm_stack_line() or "stacking"))
+    if farm_available():
+        print("  Captcha: VPS farm %s + CapSolver fallback" % (farm_stack_line() or "stacking"))
     else:
-        print("  Captcha: farm down %s  — run solver.py on dummy PC" % farm_base_url())
+        print("  Captcha: farm down %s; CapSolver fallback" % farm_base_url())
     while True:
         try:
             print_menu()
