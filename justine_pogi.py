@@ -2316,7 +2316,7 @@ def capsolver_proxy_fields():
     return fields
 
 _SV_SEM = __import__("threading").Semaphore(4)
-_CAP_SEM = __import__("threading").Semaphore(16)
+_CAP_SEM = __import__("threading").Semaphore(20)
 
 @_timed("captcha.solverify")
 def get_cf_token_solverify(site_key=None, page_url=None, retries=3, quiet=False):
@@ -20066,7 +20066,7 @@ def check_hwid():
         print(f"{C.R}Activation check failed: {e}{C.END}")
         return False
 
-VERSION = "1.0.91"
+VERSION = "1.0.92"
 VERSION_URL = "https://raw.githubusercontent.com/tektekthird-svg/ptallow/main/version.txt"
 UPDATE_URL = "https://raw.githubusercontent.com/tektekthird-svg/ptallow/main/justine_pogi.py"
 EVO_MODULE_URL = "https://raw.githubusercontent.com/tektekthird-svg/ptallow/main/evo_baccarat.py"
