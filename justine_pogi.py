@@ -3697,10 +3697,26 @@ def ask_otp_manual(phone, label):
 def get_cypherlink_phones():
     try:
         conn = sqlite3.connect(cypher_db_path())
-        c = conn.cursor()
-        c.execute("SELECT phone FROM phones WHERE phone NOT LIKE 'No SIM' AND phone != '' AND (status IS NULL OR status != 'Success')")
-        phones = [r[0] for r in c.fetchall() if r[0]]
-        conn.close()
+        try:
+            rows = conn.execute(
+                "SELECT phone, status FROM phones WHERE phone NOT LIKE 'No SIM' AND phone != ''"
+            ).fetchall()
+        finally:
+            conn.close()
+        completed = {
+            phone_key(phone) for phone, status in rows
+            if phone and str(status or "").strip().lower() == "success"
+        }
+        phones = []
+        seen = set(completed)
+        for phone, status in rows:
+            if not phone:
+                continue
+            key = phone_key(phone)
+            if key in seen:
+                continue
+            seen.add(key)
+            phones.append(phone)
         return phones
     except Exception as exc:
         print(f"  {C.R}CypherLink DB error: {exc}{C.END}")
@@ -7838,7 +7854,7 @@ def run_cypherlink_register(cfg):
     print(f"{C.Y}Auto-detecting new SIMs...{C.END}\n")
 
     while done < target:
-        phones = [p for p in get_cypherlink_phones() if p not in attempted]
+        phones = [p for p in get_cypherlink_phones() if phone_key(p) not in attempted]
         if not phones:
             print(f"{C.Y}Waiting for new SIMs... Done: {done}/{target}{C.END}")
             time.sleep(5)
@@ -7852,7 +7868,7 @@ def run_cypherlink_register(cfg):
             print(f"  {C.Y}Farm down {farm_base_url()}; using CapSolver{C.END}")
 
         def worker(phone):
-            attempted.add(phone)
+            attempted.add(phone_key(phone))
             try:
                 session, use_proxy, ip = open_unique_session(phone, proxy, used_ips, ip_lock)
                 device_id = generate_device_id()
@@ -7872,7 +7888,7 @@ def run_cypherlink_register(cfg):
                 if ok:
                     done += 1
                 else:
-                    attempted.discard(phone)
+                    attempted.discard(phone_key(phone))
                     print(f"  {C.Y}{phone} queued for automatic retry{C.END}", flush=True)
                 if done >= target:
                     break
@@ -19952,7 +19968,7 @@ def check_hwid():
         print(f"{C.R}Activation check failed: {e}{C.END}")
         return False
 
-VERSION = "1.0.86"
+VERSION = "1.0.87"
 VERSION_URL = "https://raw.githubusercontent.com/tektekthird-svg/ptallow/main/version.txt"
 UPDATE_URL = "https://raw.githubusercontent.com/tektekthird-svg/ptallow/main/justine_pogi.py"
 EVO_MODULE_URL = "https://raw.githubusercontent.com/tektekthird-svg/ptallow/main/evo_baccarat.py"
