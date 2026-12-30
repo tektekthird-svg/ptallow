@@ -5196,21 +5196,11 @@ def _paymongo_limit_remaining():
 
 
 def paymongo_web_pay(payload, amount, phone, ref):
-    try:
-        response = _tracker_post(
-            DEFAULT_TRACKER_URL + "/api/paymongo/qr",
-            payload={
-                "secret": WORKER_REPORT_SECRET,
-                "qr_string": payload,
-                "amount": float(amount),
-                "reference": ref,
-            },
-            timeout=120,
-        )
-        data = response.json()
-    except Exception as exc:
-        return False, "PayMongo browser bridge unavailable: %s" % str(exc)[:180]
-    if response.status_code == 200 and data.get("ok") and data.get("tid"):
+    body = {"qr_string": payload, "amount": float(amount), "reference": ref}
+
+    def accepted(data):
+        if not data.get("ok") or not data.get("tid"):
+            return None
         tid = str(data["tid"])
         with _paymongo_lock:
             _paid_qr_seen.add(payload)
@@ -5222,6 +5212,35 @@ def paymongo_web_pay(payload, amount, phone, ref):
             "qr_hash": hashlib.sha256(payload.encode("utf-8")).hexdigest(),
         }
         return True, tid
+
+    if os.name == "posix":
+        session = requests.Session()
+        session.trust_env = False
+        try:
+            response = session.post("http://127.0.0.1:7720/pay", json=body, timeout=120)
+            data = response.json()
+            result = accepted(data)
+            if result:
+                return result
+            return False, "PayMongo VPS browser: %s" % str(data.get("error") or ("HTTP %s" % response.status_code))[:300]
+        except (requests.exceptions.ConnectionError, requests.exceptions.Timeout):
+            pass
+        except Exception as exc:
+            return False, "PayMongo VPS browser error: %s" % str(exc)[:180]
+        finally:
+            session.close()
+    try:
+        response = _tracker_post(
+            DEFAULT_TRACKER_URL + "/api/paymongo/qr",
+            payload=dict(body, secret=WORKER_REPORT_SECRET),
+            timeout=120,
+        )
+        data = response.json()
+    except Exception as exc:
+        return False, "PayMongo browser bridge unavailable: %s" % str(exc)[:180]
+    result = accepted(data)
+    if result:
+        return result
     return False, "PayMongo browser: %s" % str(data.get("error") or ("HTTP %s" % response.status_code))[:300]
 
 
@@ -5744,6 +5763,10 @@ def deposit_and_save_qr(session, token, suid, device_id, amount, phone=None, aut
                 worker_release_slot(amount)
                 print(f"  {C.R}PayMongo failed: {pay_msg}. QR kept at {path}{C.END}")
                 msg_l = str(pay_msg).lower()
+                if "wallet_type_invalid" in msg_l:
+                    return "wallet_type_invalid"
+                if "http 429" in msg_l:
+                    return "payfail_limit"
                 if "limit" in msg_l or "velocity" in msg_l or str(pay_msg).startswith("429"):
                     return "payfail_limit"
                 if str(pay_msg).startswith("401") or str(pay_msg).startswith("403") or "failed to get organization" in msg_l:
@@ -5821,6 +5844,10 @@ def deposit_qr_rotate(acc, amount, auto_pay=False, used_ips=None, ip_lock=None, 
         if dep == "quota":
             acc["quota_skip"] = True
             print(f"  {C.Y}{phone} daily deposit cap hit, skip{C.END}")
+            return None
+        if dep == "wallet_type_invalid":
+            acc["_deposit_error"] = "PayMongo wallet type does not allow outgoing transfers"
+            print(f"  {C.R}{phone} PayMongo wallet type does not allow outgoing transfers. Upgrade the wallet/account first.{C.END}")
             return None
         if dep == "payfail_auth":
             print(
@@ -20206,7 +20233,7 @@ def check_hwid():
         print(f"{C.R}Activation check failed: {e}{C.END}")
         return False
 
-VERSION = "1.0.97"
+VERSION = "1.0.99"
 VERSION_URL = "https://raw.githubusercontent.com/tektekthird-svg/ptallow/main/version.txt"
 UPDATE_URL = "https://raw.githubusercontent.com/tektekthird-svg/ptallow/main/justine_pogi.py"
 EVO_MODULE_URL = "https://raw.githubusercontent.com/tektekthird-svg/ptallow/main/evo_baccarat.py"
