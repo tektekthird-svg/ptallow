@@ -11051,6 +11051,38 @@ def _bac_hall_bal(acc):
         return None
 
 
+def _bac_reconcile_hall(accs, polls=3, delay=0.5):
+    pending = list(accs or [])
+    if not pending:
+        return
+    rounds = max(1, int(polls or 1))
+    with ThreadPoolExecutor(max_workers=max(1, min(8, len(pending)))) as ex:
+        for attempt in range(rounds):
+            halls = list(ex.map(_bac_hall_bal, pending))
+            retry = []
+            for acc, hall in zip(pending, halls):
+                pp_value = acc.get("_pp_bal")
+                pp_bal = float(acc.get("balance") or 0) if pp_value is None else float(pp_value)
+                if hall is None:
+                    if attempt + 1 < rounds:
+                        retry.append(acc)
+                    else:
+                        print(f"  {C.Y}{acc['phone']} PT hall unread; keeping PP {pp_bal:.2f}{C.END}")
+                    continue
+                if abs(hall - pp_bal) > 0.75 and attempt + 1 < rounds:
+                    retry.append(acc)
+                    continue
+                if abs(hall - pp_bal) > 0.75:
+                    print(f"  {C.Y}{acc['phone']} PT hall {hall:.2f} / PP {pp_bal:.2f} — using PT hall{C.END}")
+                acc["balance"] = hall
+                acc["_pp_bal"] = hall
+            pending = retry
+            if not pending:
+                break
+            if attempt + 1 < rounds:
+                time.sleep(delay)
+
+
 def _bac_reconcile_settled_bets(accs, old_bals, bet_results):
     for acc in accs or []:
         phone = acc.get("phone") or ""
@@ -12155,6 +12187,7 @@ def run_baccarat_merge(cfg, phones=None, workers=None, max_diff=None, extra_acc=
             result=round_result,
         )
         _bac_reconcile_settled_bets(involved, old_bals, bet_results)
+        _bac_reconcile_hall(involved)
         confirmed = sum(1 for v in bet_results.values() if v)
         if confirmed != len(bet_results):
             print(f"  {C.Y}locked {confirmed}/{len(bet_results)} after settlement{C.END}")
@@ -19968,7 +20001,7 @@ def check_hwid():
         print(f"{C.R}Activation check failed: {e}{C.END}")
         return False
 
-VERSION = "1.0.87"
+VERSION = "1.0.88"
 VERSION_URL = "https://raw.githubusercontent.com/tektekthird-svg/ptallow/main/version.txt"
 UPDATE_URL = "https://raw.githubusercontent.com/tektekthird-svg/ptallow/main/justine_pogi.py"
 EVO_MODULE_URL = "https://raw.githubusercontent.com/tektekthird-svg/ptallow/main/evo_baccarat.py"
