@@ -471,6 +471,12 @@ _tracker_net_cache = {"ts": 0.0, "subnets": [], "gateways": []}
 def _script_bases():
     bases = []
     try:
+        module_dir = os.path.dirname(os.path.abspath(__file__))
+        if module_dir:
+            bases.append(module_dir)
+    except Exception:
+        pass
+    try:
         here = os.path.dirname(os.path.abspath(sys.argv[0] if sys.argv else "."))
         if here:
             bases.append(here)
@@ -20200,7 +20206,7 @@ def check_hwid():
         print(f"{C.R}Activation check failed: {e}{C.END}")
         return False
 
-VERSION = "1.0.96"
+VERSION = "1.0.97"
 VERSION_URL = "https://raw.githubusercontent.com/tektekthird-svg/ptallow/main/version.txt"
 UPDATE_URL = "https://raw.githubusercontent.com/tektekthird-svg/ptallow/main/justine_pogi.py"
 EVO_MODULE_URL = "https://raw.githubusercontent.com/tektekthird-svg/ptallow/main/evo_baccarat.py"
