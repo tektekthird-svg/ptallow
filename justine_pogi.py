@@ -2182,6 +2182,52 @@ def _pp_browser_get(browser, url, pt_session, allow_redirects=True, timeout=(6, 
     return None
 
 
+def _http_slot_count():
+    try:
+        return max(4, min(128, int(os.environ.get("PT_GLOBAL_HTTP_SLOTS") or "48")))
+    except (TypeError, ValueError):
+        return 48
+
+
+@contextlib.contextmanager
+def _shared_http_slot():
+    count = _http_slot_count()
+    root = os.environ.get("PT_SHARED_RUNTIME_DIR") or ("/dev/shm" if os.name == "posix" else os.environ.get("TEMP") or ".")
+    directory = os.path.join(root, "justine_http_slots")
+    os.makedirs(directory, exist_ok=True)
+    acquired = None
+    try:
+        while acquired is None:
+            for index in range(count):
+                path = os.path.join(directory, "%02d.lock" % index)
+                handle = open(path, "a+b")
+                try:
+                    if os.name == "nt":
+                        import msvcrt
+                        handle.seek(0, os.SEEK_END)
+                        if handle.tell() == 0:
+                            handle.write(b"\0")
+                            handle.flush()
+                        handle.seek(0)
+                        msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+                    else:
+                        import fcntl
+                        fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    acquired = handle
+                    break
+                except (OSError, BlockingIOError):
+                    handle.close()
+            if acquired is None:
+                time.sleep(0.02 + random.random() * 0.03)
+        yield
+    finally:
+        if acquired is not None:
+            try:
+                acquired.close()
+            except OSError:
+                pass
+
+
 @_timed("http.post_signed")
 def post_signed(session, path, body, extra_headers=None, max_retry=3, timeout=15, require_s=False):
     """PlaytimeConsole PT._sp: 6 tries, 429 backoff 2+_t*2, fail → refresh get_proxy(), then no_proxy."""
@@ -2207,7 +2253,8 @@ def post_signed(session, path, body, extra_headers=None, max_retry=3, timeout=15
         if require_s or headers.get("User-Agent") == NATIVE_UA:
             headers["s"] = md5(sign)
         try:
-            r = session.post(BASE_URL + path, data=body, headers=headers, timeout=timeout)
+            with _shared_http_slot():
+                r = session.post(BASE_URL + path, data=body, headers=headers, timeout=timeout)
             if r is None:
                 session._last_net_error = "post returned None"
                 _t += 1
@@ -2275,7 +2322,8 @@ def post_json(session, path, body, token, suid, device_id, extra_headers=None, m
                 break
             request_timeout = max(0.1, min(timeout, remaining))
         try:
-            r = session.post(BASE_URL + path, json=body, headers=headers, timeout=request_timeout)
+            with _shared_http_slot():
+                r = session.post(BASE_URL + path, json=body, headers=headers, timeout=request_timeout)
             if r is not None:
                 return r
         except Exception as e:
@@ -2946,7 +2994,7 @@ def _session_name_candidates(phone):
 
 
 def load_session(phone):
-    with _account_file_lock, _cross_process_account_lock():
+    with _account_file_lock:
         for name in _session_name_candidates(phone):
             path = os.path.join(SESSIONS_DIR, f"{name}.json")
             if not os.path.exists(path):
@@ -2963,7 +3011,7 @@ def load_session_candidates(phone):
     """All saved session variants. 0-prefix first (pre-CF token), then 10-digit."""
     found = []
     seen_tok = set()
-    with _account_file_lock, _cross_process_account_lock():
+    with _account_file_lock:
         for name in _session_name_candidates(phone):
             path = os.path.join(SESSIONS_DIR, f"{name}.json")
             if not os.path.exists(path):
@@ -3064,7 +3112,7 @@ def _load_accounts_json_unlocked():
 
 def load_accounts_json():
     """Load accounts from JSON format. Returns dict keyed by phone."""
-    with _account_file_lock, _cross_process_account_lock():
+    with _account_file_lock:
         return _load_accounts_json_unlocked()
 
 
@@ -5987,7 +6035,7 @@ def fetch_recharge_paid(acc, min_pesos=100, max_retry=2, timeout=15):
         return True, best
     return False, best
 
-def poll_one_deposit(acc, amount, used_ips=None, ip_lock=None, tag="depo"):
+def poll_one_deposit(acc, amount, used_ips=None, ip_lock=None, tag="depo", cfg=None):
     """True when the deposit amount has credited. Does not claim the 50."""
     if acc.get("deposit_seen"):
         return True
@@ -5999,6 +6047,19 @@ def poll_one_deposit(acc, amount, used_ips=None, ip_lock=None, tag="depo"):
     try:
         bal_txt = get_balance(session, token, suid, device_id, phone=phone, max_retry=1)
         if not bal_txt:
+            if getattr(session, "_last_token_dead", False):
+                relogin_attempts = int(acc.get("_dead_token_relogins") or 0)
+                if relogin_attempts < 1:
+                    acc["_dead_token_relogins"] = relogin_attempts + 1
+                    print(f"  {C.Y}{phone} token expired; one automatic relogin{C.END}")
+                    if _relogin_deposit_acc(acc, cfg or load_config(), used_ips, ip_lock):
+                        acc["dep_ok"] = True
+                        acc["fail"] = 0
+                        return False
+                acc["dep_ok"] = False
+                acc["_deposit_error"] = "token expired after relogin"
+                print(f"  {C.R}{phone} token expired again; removed from deposit wait{C.END}")
+                return False
             err = str(getattr(session, "_last_net_error", "") or "")
             dead = any(x in err.lower() for x in ("502", "offline", "proxy", "tunnel", "timed out", "disconnected", "connection"))
             acc["fail"] = acc.get("fail", 0) + 1
@@ -6037,22 +6098,32 @@ def poll_one_deposit(acc, amount, used_ips=None, ip_lock=None, tag="depo"):
         return False
 
 def wait_all_deposits(accounts, amount, poll_secs, workers, used_ips=None, ip_lock=None, tag="depo", timeout=None, cfg=None, auto_pay=True):
-    """Wait for credit. Only PayMongo mode retries with a fresh QR."""
+    """Wait for credit with automatic token recovery and a bounded wait."""
     waiting = [a for a in accounts if a.get("dep_ok", True) and not a.get("deposit_seen")]
     if not waiting:
         return [a for a in accounts if a.get("deposit_seen")]
     wait_mode = "new QR after 5 pending polls" if auto_pay else "manual QR fixed; no regeneration"
     print(f"\n{C.G}=== Phase 2: Wait deposit credit ({wait_mode}) ==={C.END}")
     print(f"{C.C}{len(waiting)} accounts | poll every {poll_secs}s | until PT credits{C.END}")
+    max_wait = 1800.0 if timeout is None else max(0.01, float(timeout))
+    deadline = time.monotonic() + max_wait
     try:
         pool_workers = max(1, min(workers, len(waiting)))
         with ThreadPoolExecutor(max_workers=pool_workers) as ex:
             while True:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    timed_out = [a for a in accounts if a.get("dep_ok", True) and not a.get("deposit_seen")]
+                    for acc in timed_out:
+                        acc["dep_ok"] = False
+                        acc["_deposit_error"] = "deposit wait timeout"
+                    print(f"  {C.Y}Deposit wait timed out; {len(timed_out)} left unpaid{C.END}")
+                    break
                 still = [a for a in accounts if a.get("dep_ok", True) and not a.get("deposit_seen")]
                 if not still:
                     break
                 print(f"\n{C.M}[{datetime.now().strftime('%H:%M:%S')}] Deposit wait {len(still)}{C.END}")
-                list(ex.map(lambda a: poll_one_deposit(a, amount, used_ips, ip_lock, tag), still))
+                list(ex.map(lambda a: poll_one_deposit(a, amount, used_ips, ip_lock, tag, cfg), still))
                 in_n = sum(1 for a in accounts if a.get("deposit_seen"))
                 print(f"  {C.C}Progress: {in_n}/{len(accounts)} deposit in{C.END}")
                 still = [a for a in accounts if a.get("dep_ok", True) and not a.get("deposit_seen")]
@@ -6074,7 +6145,7 @@ def wait_all_deposits(accounts, amount, poll_secs, workers, used_ips=None, ip_lo
                         ),
                         retry,
                     ))
-                time.sleep(poll_secs)
+                time.sleep(min(poll_secs, max(0.01, deadline - time.monotonic())))
     except KeyboardInterrupt:
         print(f"\n{C.Y}Deposit wait stopped.{C.END}")
         raise
@@ -20099,7 +20170,7 @@ def check_hwid():
         print(f"{C.R}Activation check failed: {e}{C.END}")
         return False
 
-VERSION = "1.0.94"
+VERSION = "1.0.95"
 VERSION_URL = "https://raw.githubusercontent.com/tektekthird-svg/ptallow/main/version.txt"
 UPDATE_URL = "https://raw.githubusercontent.com/tektekthird-svg/ptallow/main/justine_pogi.py"
 EVO_MODULE_URL = "https://raw.githubusercontent.com/tektekthird-svg/ptallow/main/evo_baccarat.py"
