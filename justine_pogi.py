@@ -2487,7 +2487,7 @@ def _solverify_solve(s, key, site_key, page_url, retries, quiet, url=None):
     return None
 
 @_timed("captcha.capsolver")
-def get_cf_token_capsolver(site_key=None, page_url=None, use_proxy=False, proxy_dict=None, max_retries=3, quiet=False):
+def get_cf_token_capsolver(site_key=None, page_url=None, use_proxy=False, proxy_dict=None, max_retries=3, quiet=False, max_seconds=None):
     """Builtin CapSolver. Direct to api.capsolver.com — never PacketStream / env proxy."""
     site_key = site_key or SITE_KEY
     page_url = page_url or PAGE_URL
@@ -2503,7 +2503,7 @@ def get_cf_token_capsolver(site_key=None, page_url=None, use_proxy=False, proxy_
             print("  CapSolver: no key")
         return None
     with _CAP_SEM:
-        return _capsolver_solve(key, site_key, page_url, use_proxy, proxy_dict, max_retries, quiet)
+        return _capsolver_solve(key, site_key, page_url, use_proxy, proxy_dict, max_retries, quiet, max_seconds)
 
 
 def _capsolver_retryable(err):
@@ -2528,7 +2528,14 @@ def _capsolver_retryable(err):
     )
 
 
-def _capsolver_solve(key, site_key, page_url, use_proxy, proxy_dict, max_retries, quiet):
+def _capsolver_solve(key, site_key, page_url, use_proxy, proxy_dict, max_retries, quiet, max_seconds=None):
+    started = time.monotonic()
+
+    def remaining():
+        if max_seconds is None:
+            return None
+        return float(max_seconds) - (time.monotonic() - started)
+
     s = requests.Session()
     s.trust_env = False
     s.proxies = {"http": None, "https": None}
@@ -2563,11 +2570,15 @@ def _capsolver_solve(key, site_key, page_url, use_proxy, proxy_dict, max_retries
                     "websiteKey": site_key,
                 }
                 task.update(fields)
+            left = remaining()
+            if left is not None and left <= 0:
+                return None
+            request_timeout = 30 if left is None else max(0.1, min(30, left))
             try:
                 r = s.post(
                     "https://api.capsolver.com/createTask",
                     json={"clientKey": key, "task": task},
-                    timeout=30,
+                    timeout=request_timeout,
                 )
                 data = r.json()
             except Exception as e:
@@ -2591,12 +2602,19 @@ def _capsolver_solve(key, site_key, page_url, use_proxy, proxy_dict, max_retries
                     print("  CapSolver error: no taskId")
                 return None
             for _ in range(25):
-                time.sleep(2)
+                left = remaining()
+                if left is not None and left <= 0:
+                    return None
+                time.sleep(2 if left is None else min(2, max(0, left)))
+                left = remaining()
+                if left is not None and left <= 0:
+                    return None
+                poll_timeout = 30 if left is None else max(0.1, min(30, left))
                 try:
                     r2 = s.post(
                         "https://api.capsolver.com/getTaskResult",
                         json={"clientKey": key, "taskId": task_id},
-                        timeout=30,
+                        timeout=poll_timeout,
                     )
                     res = r2.json()
                 except Exception as e:
@@ -2853,7 +2871,7 @@ def get_cf_token_login_fast(site_key=None, page_url=None, quiet=False):
         token = get_cf_token_farm(site_key, page_url, wait_s=5, quiet=quiet)
         if token:
             return token
-        return get_cf_token_capsolver(site_key, page_url, max_retries=1, quiet=quiet)
+        return get_cf_token_capsolver(site_key, page_url, max_retries=1, quiet=quiet, max_seconds=35)
 
 
 def get_cf_token(site_key=None, page_url=None):
@@ -20249,7 +20267,7 @@ def check_hwid():
         print(f"{C.R}Activation check failed: {e}{C.END}")
         return False
 
-VERSION = "1.0.104"
+VERSION = "1.0.105"
 VERSION_URL = "https://raw.githubusercontent.com/tektekthird-svg/ptallow/main/version.txt"
 UPDATE_URL = "https://raw.githubusercontent.com/tektekthird-svg/ptallow/main/justine_pogi.py"
 EVO_MODULE_URL = "https://raw.githubusercontent.com/tektekthird-svg/ptallow/main/evo_baccarat.py"
