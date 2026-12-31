@@ -6162,9 +6162,9 @@ def poll_one_deposit(acc, amount, used_ips=None, ip_lock=None, tag="depo", cfg=N
         if gained >= float(amount) - 5:
             acc["deposit_seen"] = True
             acc["pt_balance"] = pesos
-            mark_deposit_done(phone, gained)
             _flow_ok(phone, "deposit")
             _qr_chrome_close(acc)
+            mark_deposit_done(phone, gained)
             return True
         print(f"  {C.Y}{phone} waiting deposit... bal={pesos:.2f} (+{gained:.2f}) IP={acc.get('ip')}{C.END}")
         return False
@@ -6234,6 +6234,7 @@ def _mark_funded(acc, pesos, amount, why):
         acc["pt_balance"] = pesos
         if acc.get("start_bal") is None:
             acc["start_bal"] = round(max(0.0, float(pesos) - float(amount)), 2)
+    _flow_ok(acc.get("phone"), "deposit")
     mark_deposit_done(acc.get("phone"), amount)
     print(f"  {C.G}{acc['phone']} skip deposit ({why}){C.END}")
     return True
@@ -7072,9 +7073,7 @@ def apply_help(helper, host, share_token, act_id, level=1):
 
     # 21014 is rate/requirements, not CF. Reuse one token across wait-waves.
     # help_account() with cf_token=None buys a new CapSolver token each call.
-    cf_token = get_cf_token_login(WITHDRAW_SITE_KEY, PAGE_URL, quiet=True)
-    if not cf_token:
-        cf_token = get_cf_token_login(WITHDRAW_SITE_KEY, PAGE_URL, quiet=True)
+    cf_token = get_cf_token_login_fast(WITHDRAW_SITE_KEY, PAGE_URL, quiet=True)
     if not cf_token:
         return False
 
@@ -7088,7 +7087,7 @@ def apply_help(helper, host, share_token, act_id, level=1):
             )
             hj = _json_or_empty(rh)
             if hj.get("code") == 104100 and attempt == 0:
-                cf_token = get_cf_token_login(WITHDRAW_SITE_KEY, PAGE_URL, quiet=True)
+                cf_token = get_cf_token_login_fast(WITHDRAW_SITE_KEY, PAGE_URL, quiet=True)
                 if not cf_token:
                     return False
                 continue
@@ -8555,9 +8554,13 @@ def do_mutual_invite_pair(a, b, act_id, used_ips=None, ip_lock=None, cfg=None):
             except Exception:
                 pass
     res_a, res_b = res[0], res[1]
-    for s in (a, b):
-        if s.get("got_help") and not s.get("claimed_chest"):
-            _invite_claim_safe(s, act_id, 8)
+    claim_targets = [s for s in (a, b) if s.get("got_help") and not s.get("claimed_chest")]
+    if claim_targets:
+        with ThreadPoolExecutor(max_workers=len(claim_targets)) as claim_ex:
+            claim_results = list(claim_ex.map(lambda s: _invite_claim_safe(s, act_id, 8), claim_targets))
+        for s, claimed in zip(claim_targets, claim_results):
+            if claimed:
+                _iv_ok(s)
     a_ok = bool(a.get("claimed_chest"))
     b_ok = bool(b.get("claimed_chest"))
     if a_ok:
@@ -20245,7 +20248,7 @@ def check_hwid():
         print(f"{C.R}Activation check failed: {e}{C.END}")
         return False
 
-VERSION = "1.0.102"
+VERSION = "1.0.103"
 VERSION_URL = "https://raw.githubusercontent.com/tektekthird-svg/ptallow/main/version.txt"
 UPDATE_URL = "https://raw.githubusercontent.com/tektekthird-svg/ptallow/main/justine_pogi.py"
 EVO_MODULE_URL = "https://raw.githubusercontent.com/tektekthird-svg/ptallow/main/evo_baccarat.py"
