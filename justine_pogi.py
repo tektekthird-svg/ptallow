@@ -4479,6 +4479,11 @@ def register_one(session, phone, password, device_id, shared_cf_token=None, manu
                     "token": token, "suid": suid, "device_id": device_id, "user_id": user_id,
                 })
             claim_new_account_bonus(session, token, suid, device_id)
+            bonus_account = {
+                "phone": phone, "session": session, "token": token,
+                "suid": suid, "device_id": device_id,
+            }
+            claim_one_register20(bonus_account)
             balance_text = None
             bonus_balance = None
             for bonus_try in range(3):
@@ -20404,7 +20409,7 @@ def check_hwid():
         print(f"{C.R}Activation check failed: {e}{C.END}")
         return False
 
-VERSION = "1.0.119"
+VERSION = "1.0.120"
 VERSION_URL = "https://raw.githubusercontent.com/tektekthird-svg/ptallow/main/version.txt"
 UPDATE_URL = "https://raw.githubusercontent.com/tektekthird-svg/ptallow/main/justine_pogi.py"
 EVO_MODULE_URL = "https://raw.githubusercontent.com/tektekthird-svg/ptallow/main/evo_baccarat.py"
