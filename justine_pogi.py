@@ -2373,7 +2373,7 @@ _SV_SEM = __import__("threading").Semaphore(4)
 _CAP_SEM = __import__("threading").Semaphore(20)
 
 @_timed("captcha.solverify")
-def get_cf_token_solverify(site_key=None, page_url=None, retries=3, quiet=False):
+def get_cf_token_solverify(site_key=None, page_url=None, retries=3, quiet=False, max_seconds=None):
     """PlaytimeConsole solve_ts: Solverify type=turnstile, websiteURL=CFG origin."""
     site_key = site_key or WITHDRAW_SITE_KEY
     try:
@@ -2389,7 +2389,7 @@ def get_cf_token_solverify(site_key=None, page_url=None, retries=3, quiet=False)
     s.proxies = {"http": None, "https": None}
     try:
         with _SV_SEM:
-            return _solverify_solve(s, key, site_key, ORIGIN_URL, retries, quiet, url=url)
+            return _solverify_solve(s, key, site_key, ORIGIN_URL, retries, quiet, url=url, max_seconds=max_seconds)
     finally:
         try:
             s.close()
@@ -2422,14 +2422,18 @@ def _sv_retryable(code, desc):
     return any(k in blob for k in _SV_RETRYABLE)
 
 
-def _solverify_solve(s, key, site_key, page_url, retries, quiet, url=None):
+def _solverify_solve(s, key, site_key, page_url, retries, quiet, url=None, max_seconds=None):
     """Match PlaytimeConsole solve_ts: createTask type=turnstile, poll 65 x 2s."""
     page_url = ORIGIN_URL
     url = (url or SOLVERIFY_URL).rstrip("/")
     s.trust_env = False
     s.proxies = {"http": None, "https": None}
     s.headers["Content-Type"] = "application/json"
+    deadline = time.monotonic() + float(max_seconds) if max_seconds is not None else None
     for attempt in range(1, max(1, int(retries or 3)) + 1):
+        left = None if deadline is None else deadline - time.monotonic()
+        if left is not None and left <= 0:
+            return None
         try:
             cr = s.post(
                 url + "/createTask",
@@ -2441,7 +2445,7 @@ def _solverify_solve(s, key, site_key, page_url, retries, quiet, url=None):
                         "websiteKey": site_key,
                     },
                 },
-                timeout=30,
+                timeout=30 if left is None else max(0.1, min(30, left)),
             )
             r = cr.json()
         except Exception as e:
@@ -2457,12 +2461,18 @@ def _solverify_solve(s, key, site_key, page_url, retries, quiet, url=None):
             time.sleep(1.2 * attempt)
             continue
         for _poll in range(65):
-            time.sleep(2)
+            left = None if deadline is None else deadline - time.monotonic()
+            if left is not None and left <= 0:
+                return None
+            time.sleep(2 if left is None else min(2, max(0, left)))
+            left = None if deadline is None else deadline - time.monotonic()
+            if left is not None and left <= 0:
+                return None
             try:
                 pr = s.post(
                     url + "/getTaskResult",
                     json={"clientKey": key, "taskId": tid},
-                    timeout=15,
+                    timeout=15 if left is None else max(0.1, min(15, left)),
                 )
                 r2 = pr.json()
             except Exception as e:
@@ -2871,7 +2881,12 @@ def get_cf_token_login_fast(site_key=None, page_url=None, quiet=False):
         token = get_cf_token_farm(site_key, page_url, wait_s=5, quiet=quiet)
         if token:
             return token
-        return get_cf_token_capsolver(site_key, page_url, max_retries=1, quiet=quiet, max_seconds=35)
+        token = get_cf_token_capsolver(site_key, page_url, max_retries=1, quiet=quiet, max_seconds=35)
+        if token:
+            return token
+        if not quiet:
+            print("  CapSolver miss; trying Solverify")
+        return get_cf_token_solverify(site_key, page_url, retries=1, quiet=quiet, max_seconds=35)
 
 
 def get_cf_token(site_key=None, page_url=None):
@@ -20267,7 +20282,7 @@ def check_hwid():
         print(f"{C.R}Activation check failed: {e}{C.END}")
         return False
 
-VERSION = "1.0.106"
+VERSION = "1.0.107"
 VERSION_URL = "https://raw.githubusercontent.com/tektekthird-svg/ptallow/main/version.txt"
 UPDATE_URL = "https://raw.githubusercontent.com/tektekthird-svg/ptallow/main/justine_pogi.py"
 EVO_MODULE_URL = "https://raw.githubusercontent.com/tektekthird-svg/ptallow/main/evo_baccarat.py"
