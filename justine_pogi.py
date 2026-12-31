@@ -3678,11 +3678,11 @@ _CYPHER_PROCESS_CACHE = {"at": 0.0, "dir": ""}
 _CYPHER_DB_CACHE = {"at": 0.0, "path": CYPHER_DB}
 
 
-def _cypher_process_dir():
+def _cypher_process_dir(fresh=False):
     if os.name != "nt":
         return ""
     now = time.monotonic()
-    if now - _CYPHER_PROCESS_CACHE["at"] < 30:
+    if not fresh and now - _CYPHER_PROCESS_CACHE["at"] < 30:
         return _CYPHER_PROCESS_CACHE["dir"]
     _CYPHER_PROCESS_CACHE["at"] = now
     try:
@@ -3706,14 +3706,11 @@ def cypher_db_path():
     process_dir = _cypher_process_dir()
     candidates = [
         os.path.join(process_dir, "phone_data.db") if process_dir else "",
-        CYPHER_DB,
         os.path.expanduser(r"~\Desktop\cypherlink\Client\phone_data.db"),
+        CYPHER_DB,
     ]
-    selected = CYPHER_DB
-    for candidate in candidates:
-        if candidate and os.path.isfile(candidate):
-            selected = candidate
-            break
+    existing = list(dict.fromkeys(path for path in candidates if path and os.path.isfile(path)))
+    selected = max(existing, key=os.path.getmtime) if existing else CYPHER_DB
     _CYPHER_DB_CACHE.update({"at": now, "path": selected})
     return selected
 
@@ -3731,7 +3728,7 @@ def ensure_cypherlink_ready():
             os.replace(temporary, settings_path)
     except Exception as exc:
         print(f"  {C.Y}CypherLink auto-reconnect setting: {exc}{C.END}")
-    if not _cypher_process_dir():
+    if not _cypher_process_dir(fresh=True):
         candidates = [
             os.path.join(os.path.dirname(CYPHER_DB), "CypherLink.exe"),
             os.path.expanduser(r"~\Desktop\cypherlink\Client\CypherLink.exe"),
@@ -3842,18 +3839,22 @@ def get_cypherlink_phones():
         return []
 
 def mark_cypherlink_status(phone, status="Success"):
+    conn = None
     try:
-        conn = sqlite3.connect(cypher_db_path())
-        c = conn.cursor()
-        phone_short = phone.lstrip("0")
-        c.execute("""
-            UPDATE phones SET status = ?, status_ts = ?, updated_at = ?
-            WHERE phone LIKE ?
-        """, (status, int(time.time() * 1000), int(time.time() * 1000), f"%{phone_short}%"))
-        conn.commit()
-        conn.close()
+        conn = sqlite3.connect(cypher_db_path(), timeout=5)
+        short = phone_key(phone)
+        variants = list(dict.fromkeys((normalize_phone(phone), short, "+63" + short)))
+        placeholders = ",".join("?" for _ in variants)
+        with conn:
+            conn.execute(
+                "UPDATE phones SET status = ?, status_ts = ? WHERE phone IN (%s)" % placeholders,
+                [status, int(time.time() * 1000), *variants],
+            )
     except Exception:
         pass
+    finally:
+        if conn is not None:
+            conn.close()
 
 def _flatten_task_blob(blob):
     """Live /api/task/list data is {new_player: {tasks: [...]}, daily: {tasks, bonuses}}."""
@@ -20310,7 +20311,7 @@ def check_hwid():
         print(f"{C.R}Activation check failed: {e}{C.END}")
         return False
 
-VERSION = "1.0.109"
+VERSION = "1.0.110"
 VERSION_URL = "https://raw.githubusercontent.com/tektekthird-svg/ptallow/main/version.txt"
 UPDATE_URL = "https://raw.githubusercontent.com/tektekthird-svg/ptallow/main/justine_pogi.py"
 EVO_MODULE_URL = "https://raw.githubusercontent.com/tektekthird-svg/ptallow/main/evo_baccarat.py"
