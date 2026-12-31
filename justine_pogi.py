@@ -4397,7 +4397,7 @@ def register_one(session, phone, password, device_id, shared_cf_token=None, manu
         return False
 
     print(f"  {C.Y}Sending second OTP (type 22 set-password)...{C.END}")
-    sms_cf2 = get_cf_token_registration(SITE_KEY, PAGE_URL)
+    sms_cf2 = get_cf_token_registration(WITHDRAW_SITE_KEY, PAGE_URL)
     body3 = {
         "phone": phone_short,
         "telephoneCode": "+63",
@@ -4405,7 +4405,7 @@ def register_one(session, phone, password, device_id, shared_cf_token=None, manu
         "deviceId": device_id,
         "token": token,
     }
-    extra3 = {"dudd": device_id, "suid": suid, "client-version": "2.10.4", "cf-scene": "COMMON_MANAGED"}
+    extra3 = {"dudd": device_id, "suid": suid, "client-version": "2.10.4", "cf-scene": "COMMON_INVISABLE"}
     if sms_cf2:
         extra3["cf-token"] = sms_cf2
     send_time2 = int(time.time() * 1000)
@@ -4438,7 +4438,7 @@ def register_one(session, phone, password, device_id, shared_cf_token=None, manu
             for n in range(1, 3):
                 if otp2:
                     break
-                if not _sms_resend(body3, extra3, SITE_KEY, "OTP2"):
+                if not _sms_resend(body3, extra3, WITHDRAW_SITE_KEY, "OTP2"):
                     break
                 send_time2 = int(time.time() * 1000)
                 print(f"  {C.Y}Waiting OTP2 after resend {n}/2...{C.END}")
@@ -4483,7 +4483,7 @@ def register_one(session, phone, password, device_id, shared_cf_token=None, manu
                 if otp_waiter and second_otp_retry < 2:
                     second_otp_retry += 1
                     print(f"  {C.Y}Requesting a fresh second OTP, recovery {second_otp_retry}/2{C.END}")
-                    if _sms_resend(body3, extra3, SITE_KEY, "OTP2 recovery"):
+                    if _sms_resend(body3, extra3, WITHDRAW_SITE_KEY, "OTP2 recovery"):
                         continue
                 if not defer_persistence:
                     save_account(phone, password, token, user_id, device_id)
@@ -20341,7 +20341,7 @@ def check_hwid():
         print(f"{C.R}Activation check failed: {e}{C.END}")
         return False
 
-VERSION = "1.0.114"
+VERSION = "1.0.115"
 VERSION_URL = "https://raw.githubusercontent.com/tektekthird-svg/ptallow/main/version.txt"
 UPDATE_URL = "https://raw.githubusercontent.com/tektekthird-svg/ptallow/main/justine_pogi.py"
 EVO_MODULE_URL = "https://raw.githubusercontent.com/tektekthird-svg/ptallow/main/evo_baccarat.py"
