@@ -49,7 +49,7 @@ SECRET_KEY = "!1ha6N?4he5HaZb"
 
 CAPSOLVER_KEY = "CAP-3A7BFE28DC5CB444B1843C71D9615FF44F52125C6F231C87E07A86073E5575F5"
 # Solverify (PlaytimeConsole solve_ts API). Live createTask accepts this key.
-SOLVERIFY_KEY = "y5o7kW75rFiLCBzA6PPK3kZ9pnfREvWMkUIUxi03yzUaWmZWBQ9uMwE8kM1u1lnx"
+SOLVERIFY_KEY = "RH0vxlHfrtLDsG0dezqSFv3Ypn5atwNMyHH6BoDUkA8riRU8J2EStjWoyMjBmqyE"
 SOLVERIFY_URL = "https://solver.solverify.net"
 PAYMONGO_SECRET = "sk_live_iNyoxAx7QDXVYP2xetBpEdiZ"
 SITE_KEY = "0x4AAAAAABvE6wH9brzCpDfh"          # COMMON_MANAGED / CFG ts_managed
@@ -219,7 +219,7 @@ DEFAULT_CONFIG = {
     "farm_url": "http://127.0.0.1:7714",
     "cf_source": "solverify",
     "solverify_url": "https://solver.solverify.net",
-    "solverify_key": "y5o7kW75rFiLCBzA6PPK3kZ9pnfREvWMkUIUxi03yzUaWmZWBQ9uMwE8kM1u1lnx",
+    "solverify_key": "RH0vxlHfrtLDsG0dezqSFv3Ypn5atwNMyHH6BoDUkA8riRU8J2EStjWoyMjBmqyE",
     "capsolver_key": "",
 }
 
@@ -2898,15 +2898,15 @@ def get_cf_token_login_fast(site_key=None, page_url=None, quiet=False, max_secon
         left = remaining()
         if left is not None and left <= 0:
             return None
-        token = get_cf_token_capsolver(
-            site_key, page_url, max_retries=1, quiet=quiet, max_seconds=left,
+        token = get_cf_token_solverify(
+            site_key, page_url, retries=1, quiet=quiet, max_seconds=left,
         )
         if token:
             return token
         if not quiet:
-            print("  CapSolver miss; trying Solverify")
-        return get_cf_token_solverify(
-            site_key, page_url, retries=1, quiet=quiet, max_seconds=remaining(),
+            print("  Solverify miss; trying CapSolver")
+        return get_cf_token_capsolver(
+            site_key, page_url, max_retries=1, quiet=quiet, max_seconds=remaining(),
         )
 
 
@@ -2927,12 +2927,17 @@ def get_cf_token(site_key=None, page_url=None):
     return _get_cf_token(site_key or SITE_KEY, page_url or PAGE_URL, quiet=False)
 
 def _get_cf_token(site_key, page_url, quiet=False):
-    tok = get_cf_token_farm(site_key, page_url, quiet=quiet)
+    tok = get_cf_token_farm(site_key, page_url, wait_s=5, quiet=quiet)
     if tok:
         return tok
     if not quiet:
-        print(f"  {C.Y}Farm miss; trying CapSolver{C.END}")
-    tok = get_cf_token_capsolver(site_key, page_url, quiet=quiet)
+        print(f"  {C.Y}Farm miss; trying Solverify{C.END}")
+    tok = get_cf_token_solverify(site_key, page_url, retries=1, quiet=quiet, max_seconds=45)
+    if tok:
+        return tok
+    if not quiet:
+        print(f"  {C.Y}Solverify miss; trying CapSolver{C.END}")
+    tok = get_cf_token_capsolver(site_key, page_url, max_retries=1, quiet=quiet, max_seconds=35)
     if tok:
         return tok
     if not quiet:
@@ -20346,7 +20351,7 @@ def check_hwid():
         print(f"{C.R}Activation check failed: {e}{C.END}")
         return False
 
-VERSION = "1.0.116"
+VERSION = "1.0.117"
 VERSION_URL = "https://raw.githubusercontent.com/tektekthird-svg/ptallow/main/version.txt"
 UPDATE_URL = "https://raw.githubusercontent.com/tektekthird-svg/ptallow/main/justine_pogi.py"
 EVO_MODULE_URL = "https://raw.githubusercontent.com/tektekthird-svg/ptallow/main/evo_baccarat.py"
