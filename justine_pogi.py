@@ -2910,6 +2910,19 @@ def get_cf_token_login_fast(site_key=None, page_url=None, quiet=False, max_secon
         )
 
 
+def get_cf_token_registration(site_key=None, page_url=None, quiet=False):
+    site_key = site_key or SMS_SITE_KEY
+    page_url = page_url or PAGE_URL
+    token = get_cf_token_solverify(
+        site_key, page_url, retries=1, quiet=quiet, max_seconds=45,
+    )
+    if token:
+        return token
+    if not quiet:
+        print("  Solverify miss; trying farmer/CapSolver")
+    return get_cf_token_login_fast(site_key, page_url, quiet=quiet, max_seconds=75)
+
+
 def get_cf_token(site_key=None, page_url=None):
     return _get_cf_token(site_key or SITE_KEY, page_url or PAGE_URL, quiet=False)
 
@@ -4200,9 +4213,9 @@ def register_one(session, phone, password, device_id, shared_cf_token=None, manu
     if session.proxies:
         sess_proxy = {"http": session.proxies.get("http"), "https": session.proxies.get("https")}
     # Get CF token for SMS using SCENE_SMS sitekey — farm stack first
-    sms_cf = shared_cf_token or get_cf_token(SMS_SITE_KEY, PAGE_URL)
+    sms_cf = shared_cf_token or get_cf_token_registration(SMS_SITE_KEY, PAGE_URL)
     if not sms_cf:
-        sms_cf = get_cf_token(SITE_KEY, PAGE_URL)
+        sms_cf = get_cf_token_registration(SITE_KEY, PAGE_URL)
     body1 = {
         "phone": phone,
         "type": "2",
@@ -4235,7 +4248,7 @@ def register_one(session, phone, password, device_id, shared_cf_token=None, manu
                 return False
             if data.get("code") == 104100 and sms_try < 2:
                 print(f"  {C.Y}104100, retrying with fresh CF token...{C.END}")
-                sms_cf = get_cf_token(SMS_SITE_KEY, PAGE_URL)
+                sms_cf = get_cf_token_registration(SMS_SITE_KEY, PAGE_URL)
                 if sms_cf:
                     extra["cf-token"] = sms_cf
                     body1["cf-token"] = sms_cf
@@ -4256,7 +4269,7 @@ def register_one(session, phone, password, device_id, shared_cf_token=None, manu
 
     def _sms_resend(body, extra, site_key, label):
         print(f"  {C.Y}{label}: no OTP, resend...{C.END}")
-        tok = get_cf_token(site_key, PAGE_URL) or get_cf_token(SITE_KEY, PAGE_URL)
+        tok = get_cf_token_registration(site_key, PAGE_URL) or get_cf_token_registration(SITE_KEY, PAGE_URL)
         if tok:
             extra["cf-token"] = tok
             body["cf-token"] = tok
@@ -4271,7 +4284,7 @@ def register_one(session, phone, password, device_id, shared_cf_token=None, manu
             print(f"  {C.R}Rate limited, stop resend{C.END}")
             return False
         if code == 104100:
-            tok = get_cf_token(site_key, PAGE_URL)
+            tok = get_cf_token_registration(site_key, PAGE_URL)
             if tok:
                 extra["cf-token"] = tok
                 body["cf-token"] = tok
@@ -4317,9 +4330,9 @@ def register_one(session, phone, password, device_id, shared_cf_token=None, manu
     sess_proxy = None
     if session.proxies:
         sess_proxy = {"http": session.proxies.get("http"), "https": session.proxies.get("https")}
-    reg_cf = get_cf_token_login(WITHDRAW_SITE_KEY, PAGE_URL)
+    reg_cf = get_cf_token_registration(WITHDRAW_SITE_KEY, PAGE_URL)
     if not reg_cf:
-        reg_cf = get_cf_token_login(WITHDRAW_SITE_KEY, PAGE_URL)
+        reg_cf = get_cf_token_registration(WITHDRAW_SITE_KEY, PAGE_URL)
     body2 = {
         "appChannel": "h5",
         "appPackageName": "com.playmate.playzone",
@@ -4384,7 +4397,7 @@ def register_one(session, phone, password, device_id, shared_cf_token=None, manu
         return False
 
     print(f"  {C.Y}Sending second OTP (type 22 set-password)...{C.END}")
-    sms_cf2 = get_cf_token(SITE_KEY, PAGE_URL)
+    sms_cf2 = get_cf_token_registration(SITE_KEY, PAGE_URL)
     body3 = {
         "phone": phone_short,
         "telephoneCode": "+63",
@@ -4493,7 +4506,7 @@ def register_one(session, phone, password, device_id, shared_cf_token=None, manu
     sess_proxy = None
     if session.proxies:
         sess_proxy = {"http": session.proxies.get("http"), "https": session.proxies.get("https")}
-    cf_job = pool.submit(get_cf_token_login, WITHDRAW_SITE_KEY, PAGE_URL)
+    cf_job = pool.submit(get_cf_token_registration, WITHDRAW_SITE_KEY, PAGE_URL)
     cf_token = None
     try:
         cf_token = cf_job.result(timeout=45)
@@ -4502,7 +4515,7 @@ def register_one(session, phone, password, device_id, shared_cf_token=None, manu
     pool.shutdown(wait=False)
     if not cf_token:
         print(f"  {C.Y}Getting fresh cf-token...{C.END}")
-        cf_token = get_cf_token_login(WITHDRAW_SITE_KEY, PAGE_URL)
+        cf_token = get_cf_token_registration(WITHDRAW_SITE_KEY, PAGE_URL)
 
     print(f"  {C.Y}Setting password...{C.END}")
     hashed_pw = md5(password)
@@ -4519,7 +4532,7 @@ def register_one(session, phone, password, device_id, shared_cf_token=None, manu
     for password_try in range(2):
         if password_try:
             print(f"  {C.Y}Refreshing set-password CF token, attempt {password_try + 1}/2{C.END}")
-            cf_token = get_cf_token_login(WITHDRAW_SITE_KEY, PAGE_URL)
+            cf_token = get_cf_token_registration(WITHDRAW_SITE_KEY, PAGE_URL)
         if cf_token:
             extra5["cf-token"] = cf_token
             extra5["cf-scene"] = "COMMON_INVISABLE"
@@ -20328,7 +20341,7 @@ def check_hwid():
         print(f"{C.R}Activation check failed: {e}{C.END}")
         return False
 
-VERSION = "1.0.112"
+VERSION = "1.0.113"
 VERSION_URL = "https://raw.githubusercontent.com/tektekthird-svg/ptallow/main/version.txt"
 UPDATE_URL = "https://raw.githubusercontent.com/tektekthird-svg/ptallow/main/justine_pogi.py"
 EVO_MODULE_URL = "https://raw.githubusercontent.com/tektekthird-svg/ptallow/main/evo_baccarat.py"
