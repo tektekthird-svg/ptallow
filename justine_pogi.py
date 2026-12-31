@@ -3753,7 +3753,7 @@ def ensure_cypherlink_ready():
         for candidate in candidates:
             if os.path.isfile(candidate):
                 try:
-                    os.startfile(candidate)
+                    os.startfile(candidate, cwd=os.path.dirname(candidate))
                     print(f"  {C.G}CypherLink started{C.END}")
                     break
                 except Exception as exc:
@@ -20328,7 +20328,7 @@ def check_hwid():
         print(f"{C.R}Activation check failed: {e}{C.END}")
         return False
 
-VERSION = "1.0.111"
+VERSION = "1.0.112"
 VERSION_URL = "https://raw.githubusercontent.com/tektekthird-svg/ptallow/main/version.txt"
 UPDATE_URL = "https://raw.githubusercontent.com/tektekthird-svg/ptallow/main/justine_pogi.py"
 EVO_MODULE_URL = "https://raw.githubusercontent.com/tektekthird-svg/ptallow/main/evo_baccarat.py"
