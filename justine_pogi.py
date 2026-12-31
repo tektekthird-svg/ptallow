@@ -4212,8 +4212,8 @@ def register_one(session, phone, password, device_id, shared_cf_token=None, manu
     sess_proxy = None
     if session.proxies:
         sess_proxy = {"http": session.proxies.get("http"), "https": session.proxies.get("https")}
-    # Get CF token for SMS using SCENE_SMS sitekey — farm stack first
-    sms_cf = shared_cf_token or get_cf_token_registration(SMS_SITE_KEY, PAGE_URL)
+    # OTP registration accepts the COMMON_INVISABLE key; SCENE_SMS returns 00006.
+    sms_cf = shared_cf_token or get_cf_token_registration(WITHDRAW_SITE_KEY, PAGE_URL)
     if not sms_cf:
         sms_cf = get_cf_token_registration(SITE_KEY, PAGE_URL)
     body1 = {
@@ -4223,11 +4223,11 @@ def register_one(session, phone, password, device_id, shared_cf_token=None, manu
         "telephoneCode": "+63",
         "deviceId": device_id,
     }
-    extra = {"dudd": device_id, "cf-scene": "SCENE_SMS"}
+    extra = {"dudd": device_id, "cf-scene": "COMMON_INVISABLE"}
     if sms_cf:
         extra["cf-token"] = sms_cf
         body1["cf-token"] = sms_cf
-        body1["cf-scene"] = "SCENE_SMS"
+        body1["cf-scene"] = "COMMON_INVISABLE"
     # Retry SMS send up to 3 times
     for sms_try in range(3):
         r1 = post_registration_direct_first(session, "/api/v2/sms/send/short/msg", body1, extra)
@@ -4248,7 +4248,7 @@ def register_one(session, phone, password, device_id, shared_cf_token=None, manu
                 return False
             if data.get("code") == 104100 and sms_try < 2:
                 print(f"  {C.Y}104100, retrying with fresh CF token...{C.END}")
-                sms_cf = get_cf_token_registration(SMS_SITE_KEY, PAGE_URL)
+                sms_cf = get_cf_token_registration(WITHDRAW_SITE_KEY, PAGE_URL)
                 if sms_cf:
                     extra["cf-token"] = sms_cf
                     body1["cf-token"] = sms_cf
@@ -4311,7 +4311,7 @@ def register_one(session, phone, password, device_id, shared_cf_token=None, manu
         for n in range(1, 3):
             if otp1:
                 break
-            if not _sms_resend(body1, extra, SMS_SITE_KEY, "OTP1"):
+            if not _sms_resend(body1, extra, WITHDRAW_SITE_KEY, "OTP1"):
                 break
             send_time = int(time.time() * 1000)
             print(f"  {C.Y}Waiting OTP after resend {n}/2...{C.END}")
@@ -20341,7 +20341,7 @@ def check_hwid():
         print(f"{C.R}Activation check failed: {e}{C.END}")
         return False
 
-VERSION = "1.0.113"
+VERSION = "1.0.114"
 VERSION_URL = "https://raw.githubusercontent.com/tektekthird-svg/ptallow/main/version.txt"
 UPDATE_URL = "https://raw.githubusercontent.com/tektekthird-svg/ptallow/main/justine_pogi.py"
 EVO_MODULE_URL = "https://raw.githubusercontent.com/tektekthird-svg/ptallow/main/evo_baccarat.py"
