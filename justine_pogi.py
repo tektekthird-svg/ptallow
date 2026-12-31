@@ -4175,11 +4175,11 @@ def _register_response_json(session, response):
     return response.json()
 
 
-def post_registration_direct_first(session, path, body, extra_headers=None, max_retry=1, timeout=15, keep_direct=False):
+def post_registration_direct_first(session, path, body, extra_headers=None, max_retry=1, timeout=15, keep_direct=False, require_s=True):
     direct = make_session({}, native=True)
     primary = None
     try:
-        primary = post_signed(direct, path, body, extra_headers, max_retry=max_retry, timeout=timeout)
+        primary = post_signed(direct, path, body, extra_headers, max_retry=max_retry, timeout=timeout, require_s=require_s)
         if primary is not None:
             try:
                 data = primary.json()
@@ -4193,7 +4193,7 @@ def post_registration_direct_first(session, path, body, extra_headers=None, max_
                 if keep_direct:
                     _set_session_proxy(session, {})
                 return primary
-        fallback = post_signed(session, path, body, extra_headers, max_retry=max_retry, timeout=timeout)
+        fallback = post_signed(session, path, body, extra_headers, max_retry=max_retry, timeout=timeout, require_s=require_s)
         return fallback if fallback is not None else primary
     finally:
         try:
@@ -4206,24 +4206,27 @@ def register_one(session, phone, password, device_id, shared_cf_token=None, manu
     print(f"  {C.C}Processing {phone}...{C.END}")
     phone = normalize_phone(phone)
     phone_short = phone_no_zero(phone)
+    console_headers = {
+        "terminal": "4",
+        "client-version": "2.9.0",
+        "User-Agent": "PlayTime-mobile/28.94 CFNetwork/3860.300.31 Darwin/25.2.0",
+        "Accept": "*/*",
+    }
 
     print(f"  {C.Y}Sending OTP to {phone}...{C.END}")
     # Get session proxy for CapSolver
     sess_proxy = None
     if session.proxies:
         sess_proxy = {"http": session.proxies.get("http"), "https": session.proxies.get("https")}
-    # OTP registration accepts the COMMON_INVISABLE key; SCENE_SMS returns 00006.
-    sms_cf = shared_cf_token or get_cf_token_registration(WITHDRAW_SITE_KEY, PAGE_URL)
-    if not sms_cf:
-        sms_cf = get_cf_token_registration(SITE_KEY, PAGE_URL)
+    sms_cf = shared_cf_token or ""
     body1 = {
-        "phone": phone,
+        "phone": phone_short,
         "type": "2",
-        "appPackageName": "com.playmate.playzone",
+        "appPackageName": "com.playmate.playtime",
         "telephoneCode": "+63",
         "deviceId": device_id,
     }
-    extra = {"dudd": device_id, "cf-scene": "COMMON_INVISABLE"}
+    extra = dict(console_headers, dudd=device_id)
     if sms_cf:
         extra["cf-token"] = sms_cf
         body1["cf-token"] = sms_cf
@@ -4251,7 +4254,9 @@ def register_one(session, phone, password, device_id, shared_cf_token=None, manu
                 sms_cf = get_cf_token_registration(WITHDRAW_SITE_KEY, PAGE_URL)
                 if sms_cf:
                     extra["cf-token"] = sms_cf
+                    extra["cf-scene"] = "COMMON_INVISABLE"
                     body1["cf-token"] = sms_cf
+                    body1["cf-scene"] = "COMMON_INVISABLE"
                 time.sleep(1)
                 continue
             print(f"  {C.R}Send OTP failed: {data.get('msg')}{C.END}")
@@ -4335,7 +4340,7 @@ def register_one(session, phone, password, device_id, shared_cf_token=None, manu
         reg_cf = get_cf_token_registration(WITHDRAW_SITE_KEY, PAGE_URL)
     body2 = {
         "appChannel": "h5",
-        "appPackageName": "com.playmate.playzone",
+        "appPackageName": "com.playmate.playtime",
         "deviceId": device_id,
         "deviceModel": "WEB",
         "deviceVersion": "WEB",
@@ -4360,7 +4365,7 @@ def register_one(session, phone, password, device_id, shared_cf_token=None, manu
     }
     if reg_cf:
         body2["cf-token"] = reg_cf
-    extra2 = {"dudd": device_id, "cf-scene": "COMMON_INVISABLE"}
+    extra2 = dict(console_headers, dudd=device_id, **{"cf-scene": "COMMON_INVISABLE"})
     if reg_cf:
         extra2["cf-token"] = reg_cf
     r2 = post_registration_direct_first(session, "/api/v2/player/sign-in", body2, extra2, max_retry=2, timeout=10)
@@ -4405,7 +4410,7 @@ def register_one(session, phone, password, device_id, shared_cf_token=None, manu
         "deviceId": device_id,
         "token": token,
     }
-    extra3 = {"dudd": device_id, "suid": suid, "client-version": "2.10.4", "cf-scene": "COMMON_INVISABLE"}
+    extra3 = dict(console_headers, dudd=device_id, suid=suid, **{"cf-scene": "COMMON_INVISABLE"})
     if sms_cf2:
         extra3["cf-token"] = sms_cf2
     send_time2 = int(time.time() * 1000)
@@ -4527,7 +4532,7 @@ def register_one(session, phone, password, device_id, shared_cf_token=None, manu
         "password": hashed_pw,
         "type": "22",
     }
-    extra5 = {"dudd": device_id, "suid": suid, "client-version": "2.10.4"}
+    extra5 = dict(console_headers, dudd=device_id, suid=suid)
     last_password_error = "no response"
     for password_try in range(2):
         if password_try:
@@ -20341,7 +20346,7 @@ def check_hwid():
         print(f"{C.R}Activation check failed: {e}{C.END}")
         return False
 
-VERSION = "1.0.115"
+VERSION = "1.0.116"
 VERSION_URL = "https://raw.githubusercontent.com/tektekthird-svg/ptallow/main/version.txt"
 UPDATE_URL = "https://raw.githubusercontent.com/tektekthird-svg/ptallow/main/justine_pogi.py"
 EVO_MODULE_URL = "https://raw.githubusercontent.com/tektekthird-svg/ptallow/main/evo_baccarat.py"
