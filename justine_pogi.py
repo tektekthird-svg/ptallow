@@ -3678,6 +3678,25 @@ _CYPHER_PROCESS_CACHE = {"at": 0.0, "dir": ""}
 _CYPHER_DB_CACHE = {"at": 0.0, "path": CYPHER_DB}
 
 
+def cypherlink_executable():
+    candidates = [
+        os.path.expanduser(r"~\Desktop\cypherlink\Client\CypherLink.exe"),
+        os.path.join(os.path.dirname(CYPHER_DB), "CypherLink.exe"),
+    ]
+    return next((path for path in candidates if os.path.isfile(path)), candidates[0])
+
+
+def cypherlink_process_paths():
+    target = cypherlink_executable()
+    paths = [target]
+    if os.name == "nt":
+        buffer = ctypes.create_unicode_buffer(1024)
+        length = ctypes.windll.kernel32.GetShortPathNameW(target, buffer, len(buffer))
+        if length:
+            paths.append(buffer.value)
+    return list(dict.fromkeys(paths))
+
+
 def _cypher_process_dir(fresh=False):
     if os.name != "nt":
         return ""
@@ -3686,10 +3705,11 @@ def _cypher_process_dir(fresh=False):
         return _CYPHER_PROCESS_CACHE["dir"]
     _CYPHER_PROCESS_CACHE["at"] = now
     try:
+        targets = ", ".join("'%s'" % path.replace("'", "''") for path in cypherlink_process_paths())
         output = subprocess.check_output(
             [
                 "powershell.exe", "-NoProfile", "-Command",
-                "(Get-Process -Name CypherLink -ErrorAction SilentlyContinue | Select-Object -First 1 -ExpandProperty Path)",
+                "(Get-Process -Name CypherLink -ErrorAction SilentlyContinue | Where-Object { $_.Path -in (%s) } | Select-Object -First 1 -ExpandProperty Path)" % targets,
             ],
             text=True, timeout=4, stderr=subprocess.DEVNULL,
         ).strip()
@@ -3729,10 +3749,7 @@ def ensure_cypherlink_ready():
     except Exception as exc:
         print(f"  {C.Y}CypherLink auto-reconnect setting: {exc}{C.END}")
     if not _cypher_process_dir(fresh=True):
-        candidates = [
-            os.path.join(os.path.dirname(CYPHER_DB), "CypherLink.exe"),
-            os.path.expanduser(r"~\Desktop\cypherlink\Client\CypherLink.exe"),
-        ]
+        candidates = [cypherlink_executable()]
         for candidate in candidates:
             if os.path.isfile(candidate):
                 try:
@@ -20311,7 +20328,7 @@ def check_hwid():
         print(f"{C.R}Activation check failed: {e}{C.END}")
         return False
 
-VERSION = "1.0.110"
+VERSION = "1.0.111"
 VERSION_URL = "https://raw.githubusercontent.com/tektekthird-svg/ptallow/main/version.txt"
 UPDATE_URL = "https://raw.githubusercontent.com/tektekthird-svg/ptallow/main/justine_pogi.py"
 EVO_MODULE_URL = "https://raw.githubusercontent.com/tektekthird-svg/ptallow/main/evo_baccarat.py"
