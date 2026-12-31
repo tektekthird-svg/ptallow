@@ -2874,19 +2874,40 @@ def get_cf_token_login(site_key=None, page_url=None, quiet=False):
     return _get_cf_token(site_key or WITHDRAW_SITE_KEY, page_url or PAGE_URL, quiet=quiet)
 
 
-def get_cf_token_login_fast(site_key=None, page_url=None, quiet=False):
+def get_cf_token_login_fast(site_key=None, page_url=None, quiet=False, max_seconds=75):
     site_key = site_key or WITHDRAW_SITE_KEY
     page_url = page_url or PAGE_URL
+    started = time.monotonic()
+
+    def remaining():
+        if max_seconds is None:
+            return None
+        return float(max_seconds) - (time.monotonic() - started)
+
     with NATIVE_CAPTCHA_SEM:
-        token = get_cf_token_farm(site_key, page_url, wait_s=5, quiet=quiet)
+        left = remaining()
+        if left is not None and left <= 0:
+            return None
+        token = get_cf_token_farm(
+            site_key, page_url,
+            wait_s=5 if left is None else max(1, min(5, int(left))),
+            quiet=quiet,
+        )
         if token:
             return token
-        token = get_cf_token_capsolver(site_key, page_url, max_retries=1, quiet=quiet, max_seconds=35)
+        left = remaining()
+        if left is not None and left <= 0:
+            return None
+        token = get_cf_token_capsolver(
+            site_key, page_url, max_retries=1, quiet=quiet, max_seconds=left,
+        )
         if token:
             return token
         if not quiet:
             print("  CapSolver miss; trying Solverify")
-        return get_cf_token_solverify(site_key, page_url, retries=1, quiet=quiet, max_seconds=35)
+        return get_cf_token_solverify(
+            site_key, page_url, retries=1, quiet=quiet, max_seconds=remaining(),
+        )
 
 
 def get_cf_token(site_key=None, page_url=None):
@@ -13456,10 +13477,8 @@ def password_md5(password):
         return pw.lower()
     return md5(pw)
 
-def _cf_for_sitekey(site_key):
-    if site_key == WITHDRAW_SITE_KEY:
-        return get_cf_token_login(site_key, PAGE_URL)
-    return get_cf_token(site_key, PAGE_URL)
+def _cf_for_sitekey(site_key, max_seconds=45):
+    return get_cf_token_login_fast(site_key, PAGE_URL, max_seconds=max_seconds)
 
 def otp_on_phone(phone, label, after_timestamp=None, exclude_otp=None):
     print(f"  Waiting OTP on {phone} ({label})", flush=True)
@@ -13526,8 +13545,9 @@ def verify_login_password(session, token, suid, device_id, password):
     print(f"  Password verify: {rj.get('code')} {rj.get('msg')}", flush=True)
     return _api_ok(rj), str(rj.get("msg") or "")
 
-def _form_with_cf_keys(session, path, body, suid, device_id, keys, scene, first_plain=True):
+def _form_with_cf_keys(session, path, body, suid, device_id, keys, scene, first_plain=True, max_seconds=90):
     """Call form_api, optionally once with no CF, then retry each sitekey."""
+    started = time.monotonic()
     if first_plain:
         rj = form_api(session, path, body, suid, device_id)
         if _api_ok(rj):
@@ -13538,7 +13558,10 @@ def _form_with_cf_keys(session, path, body, suid, device_id, keys, scene, first_
     else:
         last = {"code": 0, "msg": "no attempt"}
     for sk in keys:
-        cf = _cf_for_sitekey(sk)
+        left = None if max_seconds is None else float(max_seconds) - (time.monotonic() - started)
+        if left is not None and left <= 0:
+            return {"code": 0, "msg": "captcha solving timed out; run the batch again"}
+        cf = _cf_for_sitekey(sk, max_seconds=left)
         if not cf:
             continue
         last = form_api(session, path, body, suid, device_id, cf, scene)
@@ -20282,7 +20305,7 @@ def check_hwid():
         print(f"{C.R}Activation check failed: {e}{C.END}")
         return False
 
-VERSION = "1.0.107"
+VERSION = "1.0.108"
 VERSION_URL = "https://raw.githubusercontent.com/tektekthird-svg/ptallow/main/version.txt"
 UPDATE_URL = "https://raw.githubusercontent.com/tektekthird-svg/ptallow/main/justine_pogi.py"
 EVO_MODULE_URL = "https://raw.githubusercontent.com/tektekthird-svg/ptallow/main/evo_baccarat.py"
