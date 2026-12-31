@@ -2242,7 +2242,7 @@ def post_signed(session, path, body, extra_headers=None, max_retry=3, timeout=15
     _t = 0
     while _t < n:
         ts = str(int(time.time()))
-        terminal = "128"
+        terminal = str((extra_headers or {}).get("terminal") or "128")
         sign_params = dict(body)
         sign_params["terminal"] = terminal
         sign_params["ts"] = ts
@@ -14514,7 +14514,7 @@ def _wd_history_items(blob):
 
 
 def _wd_row_amount(it):
-    raw = it.get("amount") or it.get("price") or it.get("money") or it.get("quantity") or it.get("cash") or ""
+    raw = it.get("total_amount") or it.get("amount") or it.get("price") or it.get("money") or it.get("quantity") or it.get("cash") or ""
     try:
         n = float(str(raw).replace(",", ""))
     except Exception:
@@ -14563,9 +14563,9 @@ def _wd_row_gcash(it):
 
 def _wd_row_label(it):
     name = str(
-        it.get("status_name") or it.get("status_text") or it.get("state_name") or ""
+        it.get("status_desc") or it.get("status_name") or it.get("status_text") or it.get("state_name") or ""
     ).strip().lower()
-    st = str(it.get("status") or it.get("state") or it.get("msg") or "").strip().lower()
+    st = str(it.get("status") or it.get("state") or it.get("msg") or it.get("ship_status") or "").strip().lower()
     blob = (name + " " + st).strip()
     if any(x in blob for x in ("success", "complete", "completed", "done", "paid", "finish")):
         return "SUCCESS"
@@ -14584,36 +14584,41 @@ def _wd_row_label(it):
     return "PENDING"
 
 
-def fetch_withdraw_history(session, token, suid, device_id, limit=8):
-    """Latest GCash withdraw rows. Returns (items, kind) kind=ok|dead|empty|net."""
-    paths = (
-        "/api/v2/withdraw/history",
-        "/api/v2/exchange/list",
-        "/api/v2/get/withdraw/record",
-        "/api/v2/withdraw/list",
-        "/api/v2/payment/withdraw/history",
-        "/api/v2/get/exchange/list",
-        "/api/v2/player/withdraw/list",
+def fetch_withdraw_history(session, token, suid, device_id, limit=10):
+    """Latest GCash withdraw rows using PlaytimeConsole's signed history request."""
+    body = {
+        "token": token,
+        "page": "1",
+        "page_number": str(max(1, int(limit))),
+        "date_type": "2",
+        "status": "0",
+    }
+    headers = {
+        "suid": suid,
+        "dudd": device_id,
+        "terminal": "4",
+        "client-version": "2.9.0",
+        "User-Agent": "PlayTime-mobile/28.94 CFNetwork/3860.300.31 Darwin/25.2.0",
+        "Accept": "*/*",
+    }
+    response = post_signed(
+        session, "/api/v2/exchange/list", body, headers,
+        require_s=True, max_retry=3,
     )
-    body = {"token": token, "page": "1", "page_size": str(limit), "type": "3"}
-    last_kind = "empty"
-    for path in paths:
-        r = form_api(session, path, body, suid, device_id)
-        msg = str(r.get("msg") or "")
-        code = r.get("code")
-        if code in (0, "0") and "no response" in msg.lower():
-            last_kind = "net"
-            continue
-        if _token_dead(code, msg):
-            return None, "dead"
-        if code not in (200, "200", 0, "0"):
-            last_kind = "empty"
-            continue
-        items = [it for it in _wd_history_items(r) if isinstance(it, dict)]
-        if items:
-            return items, "ok"
-        last_kind = "empty"
-    return [], last_kind
+    if response is None:
+        return [], "net"
+    try:
+        result = response.json()
+    except Exception:
+        return [], "net"
+    code = result.get("code")
+    msg = str(result.get("msg") or "")
+    if _token_dead(code, msg):
+        return None, "dead"
+    if code not in (200, "200", 0, "0"):
+        return [], "empty"
+    items = [item for item in _wd_history_items(result) if isinstance(item, dict)]
+    return (items, "ok") if items else ([], "empty")
 
 
 def check_one_withdraw_history(phone, all_acc, json_acc, proxy):
@@ -20305,7 +20310,7 @@ def check_hwid():
         print(f"{C.R}Activation check failed: {e}{C.END}")
         return False
 
-VERSION = "1.0.108"
+VERSION = "1.0.109"
 VERSION_URL = "https://raw.githubusercontent.com/tektekthird-svg/ptallow/main/version.txt"
 UPDATE_URL = "https://raw.githubusercontent.com/tektekthird-svg/ptallow/main/justine_pogi.py"
 EVO_MODULE_URL = "https://raw.githubusercontent.com/tektekthird-svg/ptallow/main/evo_baccarat.py"
