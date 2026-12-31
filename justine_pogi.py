@@ -4248,14 +4248,13 @@ def register_one(session, phone, password, device_id, shared_cf_token=None, manu
             continue
         try:
             data = r1.json()
-            print(f"  Send OTP response: {data}")
             if data.get("code") == 200:
+                print(f"  {C.G}OTP1 sent successfully{C.END}")
                 break
             if data.get("code") == 1 and "limit" in str(data.get("msg", "")).lower():
                 print(f"  {C.R}Rate limited, skipping{C.END}")
                 return False
             if data.get("code") == 104100 and sms_try < 2:
-                print(f"  {C.Y}104100, retrying with fresh CF token...{C.END}")
                 sms_cf = get_cf_token_registration(WITHDRAW_SITE_KEY, PAGE_URL)
                 if sms_cf:
                     extra["cf-token"] = sms_cf
@@ -4264,7 +4263,8 @@ def register_one(session, phone, password, device_id, shared_cf_token=None, manu
                     body1["cf-scene"] = "COMMON_INVISABLE"
                 time.sleep(1)
                 continue
-            print(f"  {C.R}Send OTP failed: {data.get('msg')}{C.END}")
+            message = "PT rejected captcha verification. Try again." if data.get("code") == 104100 else str(data.get("msg") or data)
+            print(f"  {C.R}Send OTP failed: {message}{C.END}")
             return False
         except Exception as e:
             print(f"  {C.R}Send OTP error: {e}{C.END}")
@@ -4288,8 +4288,9 @@ def register_one(session, phone, password, device_id, shared_cf_token=None, manu
             data = r.json() if r is not None else {}
         except Exception:
             data = {}
-        print(f"  {label} resend: {data or (getattr(r, 'text', '')[:120] if r else 'no response')}")
         code = data.get("code")
+        if code in (200, "200"):
+            print(f"  {C.G}{label} resent successfully{C.END}")
         if code == 1 and "limit" in str(data.get("msg", "")).lower():
             print(f"  {C.R}Rate limited, stop resend{C.END}")
             return False
@@ -4303,8 +4304,9 @@ def register_one(session, phone, password, device_id, shared_cf_token=None, manu
                 data = r.json() if r is not None else {}
             except Exception:
                 data = {}
-            print(f"  {label} resend after 104100: {data}")
             code = data.get("code")
+            if code in (200, "200"):
+                print(f"  {C.G}{label} resent successfully{C.END}")
         return code in (200, "200")
 
     if otp_waiter:
@@ -4422,7 +4424,8 @@ def register_one(session, phone, password, device_id, shared_cf_token=None, manu
     r3 = post_registration_direct_first(session, "/api/v2/sms/send/short/msg", body3, extra3)
     try:
         second_send = _register_response_json(session, r3)
-        print(f"  Second OTP send: {second_send}")
+        if second_send.get("code") in (200, "200"):
+            print(f"  {C.G}Second OTP sent successfully{C.END}")
         if second_send.get("code") not in (200, "200"):
             print(f"  {C.R}Second OTP was not sent{C.END}")
             if not defer_persistence:
@@ -20351,7 +20354,7 @@ def check_hwid():
         print(f"{C.R}Activation check failed: {e}{C.END}")
         return False
 
-VERSION = "1.0.117"
+VERSION = "1.0.118"
 VERSION_URL = "https://raw.githubusercontent.com/tektekthird-svg/ptallow/main/version.txt"
 UPDATE_URL = "https://raw.githubusercontent.com/tektekthird-svg/ptallow/main/justine_pogi.py"
 EVO_MODULE_URL = "https://raw.githubusercontent.com/tektekthird-svg/ptallow/main/evo_baccarat.py"
