@@ -4207,6 +4207,82 @@ def post_registration_direct_first(session, path, body, extra_headers=None, max_
             pass
 
 
+_REGISTER_PASSWORD_PENDING = {}
+
+
+def complete_registration_password(session, phone, password, device_id, token, suid, user_id, console_headers, error_context=None, defer_persistence=False):
+    print(f"  {C.Y}Setting password...{C.END}")
+    pool = ThreadPoolExecutor(max_workers=1)
+    cf_job = pool.submit(get_cf_token_registration, WITHDRAW_SITE_KEY, PAGE_URL)
+    cf_token = None
+    try:
+        cf_token = cf_job.result(timeout=45)
+    except Exception:
+        cf_token = None
+    pool.shutdown(wait=False)
+    if not cf_token:
+        print(f"  {C.Y}Getting fresh cf-token...{C.END}")
+        cf_token = get_cf_token_registration(WITHDRAW_SITE_KEY, PAGE_URL)
+
+    print(f"  {C.Y}Setting password...{C.END}")
+    body5 = {
+        "token": token,
+        "phone": phone_no_zero(phone),
+        "telephone_code": "+63",
+        "upd_column": "password",
+        "password": md5(password),
+        "type": "22",
+    }
+    extra5 = dict(console_headers, dudd=device_id, suid=suid)
+    last_password_error = "no response"
+    for password_try in range(2):
+        if password_try:
+            print(f"  {C.Y}Refreshing set-password CF token, attempt {password_try + 1}/2{C.END}")
+            cf_token = get_cf_token_registration(WITHDRAW_SITE_KEY, PAGE_URL)
+        if cf_token:
+            extra5["cf-token"] = cf_token
+            extra5["cf-scene"] = "COMMON_INVISABLE"
+        else:
+            extra5.pop("cf-token", None)
+            extra5.pop("cf-scene", None)
+        password_route = "proxy" if _session_proxy_dict(session) else "direct"
+        print(f"  Set password payload: phone={phone_no_zero(phone)}, type=22 (no code) cf={'yes' if cf_token else 'NO'} route={password_route}")
+        with _pp_launch_gate:
+            r5 = post_signed(session, "/api/v2/set/phone/passwd", body5, extra5, max_retry=1, timeout=10, require_s=True)
+        try:
+            data5 = _register_response_json(session, r5)
+            print(f"  Set password response: {data5}")
+            if data5.get("code") == 200:
+                print(f"  {C.G}Account ready; password confirmed{C.END}")
+                _REGISTER_PASSWORD_PENDING.pop(phone_key(phone), None)
+                if not defer_persistence:
+                    save_account(phone, password, token, user_id, device_id)
+                    save_session(phone, session, token, suid, device_id)
+                    mark_cypherlink_status(phone, "Success")
+                    bno, binb = append_numberkumag(phone)
+                    if bno:
+                        if binb >= NUMBERKUMAG_BATCH:
+                            print(f"  {C.M}numberkumag.txt  Batch {bno} sealed ({NUMBERKUMAG_BATCH}){C.END}")
+                        else:
+                            print(f"  {C.C}numberkumag.txt  Batch {bno} {binb}/{NUMBERKUMAG_BATCH}{C.END}")
+                return True
+            last_password_error = str(data5.get("msg") or data5.get("message") or data5)
+        except Exception as e:
+            last_password_error = str(e)
+            print(f"  {C.R}Set password error: {e}{C.END}")
+        if password_try < 1:
+            time.sleep(1)
+    print(f"  {C.R}Password was not confirmed after 2 attempts: {last_password_error}{C.END}")
+    if error_context is not None:
+        error_context["message"] = last_password_error
+        error_context["retry_password_only"] = True
+    if not defer_persistence:
+        save_session(phone, session, token, suid, device_id)
+        add_to_retoken(phone)
+    mark_cypherlink_status(phone, "Failed")
+    return False
+
+
 def register_one(session, phone, password, device_id, shared_cf_token=None, manual_otp=False, otp_waiter=None, otp_prompt=True, after_register=None, error_context=None, defer_persistence=False):
     print(f"  {C.C}Processing {phone}...{C.END}")
     phone = normalize_phone(phone)
@@ -4217,6 +4293,14 @@ def register_one(session, phone, password, device_id, shared_cf_token=None, manu
         "User-Agent": "PlayTime-mobile/28.94 CFNetwork/3860.300.31 Darwin/25.2.0",
         "Accept": "*/*",
     }
+    pending = _REGISTER_PASSWORD_PENDING.get(phone_key(phone))
+    if pending and pending.get("password_ready"):
+        print(f"  {C.Y}Retrying password only; bonus 20 is already verified{C.END}")
+        return complete_registration_password(
+            session, phone, password, pending["device_id"], pending["token"], pending["suid"],
+            pending["user_id"], console_headers, error_context=error_context,
+            defer_persistence=defer_persistence,
+        )
 
     print(f"  {C.Y}Sending OTP to {phone}...{C.END}")
     # Get session proxy for CapSolver
@@ -4395,6 +4479,31 @@ def register_one(session, phone, password, device_id, shared_cf_token=None, manu
                     "token": token, "suid": suid, "device_id": device_id, "user_id": user_id,
                 })
             claim_new_account_bonus(session, token, suid, device_id)
+            balance_text = None
+            bonus_balance = None
+            for bonus_try in range(3):
+                balance_text = get_balance(
+                    session, token, suid, device_id, phone=phone,
+                    max_retry=1, purge_expired=False,
+                )
+                bonus_balance = parse_balance_pesos(balance_text)
+                if bonus_balance is not None and float(bonus_balance) == 20.0:
+                    break
+                if bonus_try < 2:
+                    time.sleep(1)
+            if bonus_balance is None or float(bonus_balance) != 20.0:
+                print(f"  {C.R}Registration rejected: exact integer bonus 20 is required; wallet={balance_text}{C.END}")
+                if error_context is not None:
+                    error_context["message"] = "Exact bonus 20 is required"
+                    error_context["terminal"] = True
+                _REGISTER_PASSWORD_PENDING.pop(phone_key(phone), None)
+                mark_cypherlink_status(phone, "Failed")
+                return False
+            print(f"  {C.G}Bonus 20 verified{C.END}")
+            _REGISTER_PASSWORD_PENDING[phone_key(phone)] = {
+                "token": token, "suid": suid, "device_id": device_id,
+                "user_id": user_id, "password_ready": False,
+            }
             if after_register is not None:
                 after_register(session, token, suid, device_id)
         else:
@@ -4514,78 +4623,13 @@ def register_one(session, phone, password, device_id, shared_cf_token=None, manu
             return False
         break
 
-    print(f"  {C.Y}Setting password...{C.END}")
-    pool = ThreadPoolExecutor(max_workers=1)
-    sess_proxy = None
-    if session.proxies:
-        sess_proxy = {"http": session.proxies.get("http"), "https": session.proxies.get("https")}
-    cf_job = pool.submit(get_cf_token_registration, WITHDRAW_SITE_KEY, PAGE_URL)
-    cf_token = None
-    try:
-        cf_token = cf_job.result(timeout=45)
-    except Exception:
-        cf_token = None
-    pool.shutdown(wait=False)
-    if not cf_token:
-        print(f"  {C.Y}Getting fresh cf-token...{C.END}")
-        cf_token = get_cf_token_registration(WITHDRAW_SITE_KEY, PAGE_URL)
-
-    print(f"  {C.Y}Setting password...{C.END}")
-    hashed_pw = md5(password)
-    body5 = {
-        "token": token,
-        "phone": phone_short,
-        "telephone_code": "+63",
-        "upd_column": "password",
-        "password": hashed_pw,
-        "type": "22",
-    }
-    extra5 = dict(console_headers, dudd=device_id, suid=suid)
-    last_password_error = "no response"
-    for password_try in range(2):
-        if password_try:
-            print(f"  {C.Y}Refreshing set-password CF token, attempt {password_try + 1}/2{C.END}")
-            cf_token = get_cf_token_registration(WITHDRAW_SITE_KEY, PAGE_URL)
-        if cf_token:
-            extra5["cf-token"] = cf_token
-            extra5["cf-scene"] = "COMMON_INVISABLE"
-        else:
-            extra5.pop("cf-token", None)
-            extra5.pop("cf-scene", None)
-        password_route = "proxy" if _session_proxy_dict(session) else "direct"
-        print(f"  Set password payload: phone={phone_short}, type=22 (no code) cf={'yes' if cf_token else 'NO'} route={password_route}")
-        with _pp_launch_gate:
-            r5 = post_signed(session, "/api/v2/set/phone/passwd", body5, extra5, max_retry=1, timeout=10, require_s=True)
-        try:
-            data5 = _register_response_json(session, r5)
-            print(f"  Set password response: {data5}")
-            if data5.get("code") == 200:
-                print(f"  {C.G}Account ready; password confirmed{C.END}")
-                if not defer_persistence:
-                    save_account(phone, password, token, user_id, device_id)
-                    save_session(phone, session, token, suid, device_id)
-                    mark_cypherlink_status(phone, "Success")
-                    bno, binb = append_numberkumag(phone)
-                    if bno:
-                        if binb >= NUMBERKUMAG_BATCH:
-                            print(f"  {C.M}numberkumag.txt  Batch {bno} sealed ({NUMBERKUMAG_BATCH}){C.END}")
-                        else:
-                            print(f"  {C.C}numberkumag.txt  Batch {bno} {binb}/{NUMBERKUMAG_BATCH}{C.END}")
-                return True
-            last_password_error = str(data5.get("msg") or data5.get("message") or data5)
-        except Exception as e:
-            last_password_error = str(e)
-            print(f"  {C.R}Set password error: {e}{C.END}")
-        if password_try < 1:
-            time.sleep(1)
-    print(f"  {C.R}Password was not confirmed after 2 attempts: {last_password_error}{C.END}")
-    if error_context is not None:
-        error_context["message"] = last_password_error
-    if not defer_persistence:
-        save_session(phone, session, token, suid, device_id)
-        add_to_retoken(phone)
-    mark_cypherlink_status(phone, "Failed")
-    return False
+    pending = _REGISTER_PASSWORD_PENDING.get(phone_key(phone))
+    if pending:
+        pending["password_ready"] = True
+    return complete_registration_password(
+        session, phone, password, device_id, token, suid, user_id, console_headers,
+        error_context=error_context, defer_persistence=defer_persistence,
+    )
 
 def login_with_security_check(session, phone, password, device_id, cfg, force_otp=False, existing_token=None, existing_suid=None, cf_page=None, skip_otp=True, quiet=False, cf_first=True, _pw_fallback=True):
     # Prefer saved token first
@@ -8113,24 +8157,30 @@ def run_cypherlink_register(cfg):
 
         def worker(phone):
             attempted.add(phone_key(phone))
+            error_context = {}
             try:
                 session, use_proxy, ip = open_unique_session(phone, proxy, used_ips, ip_lock)
                 device_id = generate_device_id()
-                success = register_one(session, phone, password, device_id, otp_prompt=False)
-                return phone, success
+                success = register_one(
+                    session, phone, password, device_id, otp_prompt=False,
+                    error_context=error_context,
+                )
+                return phone, success, bool(error_context.get("terminal"))
             except Exception as exc:
                 print(f"  {C.R}{phone} worker error: {exc}; will retry{C.END}", flush=True)
-                return phone, False
+                return phone, False, False
 
         with ThreadPoolExecutor(max_workers=concurrent) as ex:
             futures = [ex.submit(worker, p) for p in batch]
             for fut in as_completed(futures):
-                phone, ok = fut.result()
+                phone, ok, terminal = fut.result()
                 color = C.G if ok else C.R
                 status = "OK" if ok else "FAIL"
                 print(f"  {color}{phone} -> {status}{C.END}")
                 if ok:
                     done += 1
+                elif terminal:
+                    print(f"  {C.R}{phone} terminal failure; not retried{C.END}", flush=True)
                 else:
                     attempted.discard(phone_key(phone))
                     print(f"  {C.Y}{phone} queued for automatic retry{C.END}", flush=True)
@@ -20354,7 +20404,7 @@ def check_hwid():
         print(f"{C.R}Activation check failed: {e}{C.END}")
         return False
 
-VERSION = "1.0.118"
+VERSION = "1.0.119"
 VERSION_URL = "https://raw.githubusercontent.com/tektekthird-svg/ptallow/main/version.txt"
 UPDATE_URL = "https://raw.githubusercontent.com/tektekthird-svg/ptallow/main/justine_pogi.py"
 EVO_MODULE_URL = "https://raw.githubusercontent.com/tektekthird-svg/ptallow/main/evo_baccarat.py"
