@@ -3753,6 +3753,68 @@ def cypher_db_path():
     return selected
 
 
+def _cypher_agent_process_running():
+    if os.name != "nt":
+        return False
+    try:
+        command = (
+            "$rows = Get-CimInstance Win32_Process -ErrorAction SilentlyContinue | "
+            "Where-Object { $_.Name -match '^python(w)?\\.exe$' -and "
+            "$_.CommandLine -match 'cypherlink_agent[.]py' }; "
+            "if ($rows) { 'yes' }"
+        )
+        output = subprocess.check_output(
+            ["powershell.exe", "-NoProfile", "-Command", command],
+            text=True, timeout=4, stderr=subprocess.DEVNULL,
+        ).strip()
+        return output.lower() == "yes"
+    except Exception:
+        return False
+
+
+def ensure_cypherlink_agent(quiet=False):
+    if os.name != "nt" or os.environ.get("JUSTINE_CYPHERLINK_AGENT") == "1":
+        return False
+    root = os.path.dirname(os.path.abspath(__file__))
+    agent = os.path.join(root, "cypherlink_agent.py")
+    config = os.path.join(root, "cypherlink_agent.json")
+    if not os.path.isfile(agent) or not os.path.isfile(config):
+        if not quiet:
+            print(f"  {C.Y}CypherLink VPS bridge files missing; keep cypherlink_agent.py and cypherlink_agent.json beside testscript.py{C.END}")
+        return False
+    lock_path = os.path.join(root, "cypherlink_agent.lock")
+    try:
+        import msvcrt
+        with open(lock_path, "a+b") as handle:
+            handle.seek(0, os.SEEK_END)
+            if handle.tell() == 0:
+                handle.write(b"\0")
+                handle.flush()
+            handle.seek(0)
+            try:
+                msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+            except OSError:
+                return True
+            try:
+                if _cypher_agent_process_running():
+                    return True
+                env = dict(os.environ, JUSTINE_CYPHERLINK_AGENT="1")
+                subprocess.Popen(
+                    [sys.executable, agent], cwd=root, env=env,
+                    stdin=subprocess.DEVNULL,
+                    creationflags=getattr(subprocess, "CREATE_NEW_CONSOLE", 0),
+                )
+                print(f"  {C.G}CypherLink VPS OTP bridge auto-started{C.END}")
+                return True
+            finally:
+                handle.seek(0)
+                msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
+    except Exception as exc:
+        if not quiet:
+            print(f"  {C.Y}CypherLink VPS bridge auto-start: {exc}{C.END}")
+        return False
+
+
 def ensure_cypherlink_ready():
     settings_path = os.path.join(os.path.dirname(CYPHER_DB), "app_settings.json")
     try:
@@ -3779,7 +3841,21 @@ def ensure_cypherlink_ready():
     db = cypher_db_path()
     print(f"  {C.G}CypherLink DB: {db}{C.END}")
     print(f"  {C.G}CypherLink auto-reconnect enabled{C.END}")
+    ensure_cypherlink_agent()
     return db
+
+
+def auto_detect_cypherlink_agent():
+    if os.name != "nt" or os.environ.get("JUSTINE_CYPHERLINK_AGENT") == "1":
+        return False
+    root = os.path.dirname(os.path.abspath(__file__))
+    if not os.path.isfile(os.path.join(root, "cypherlink_agent.py")) or not os.path.isfile(os.path.join(root, "cypherlink_agent.json")):
+        return False
+    installed = bool(_cypher_process_dir()) or os.path.isfile(cypherlink_executable()) or os.path.isfile(CYPHER_DB)
+    if not installed:
+        return False
+    ensure_cypherlink_ready()
+    return True
 
 
 def get_latest_otp(phone, after_timestamp=None, exclude_otp=None, max_age_seconds=45, wait_seconds=40):
@@ -20442,7 +20518,7 @@ def check_hwid():
         print(f"{C.R}Activation check failed: {e}{C.END}")
         return False
 
-VERSION = "1.0.123"
+VERSION = "1.0.124"
 VERSION_URL = "https://raw.githubusercontent.com/tektekthird-svg/ptallow/main/version.txt"
 UPDATE_URL = "https://raw.githubusercontent.com/tektekthird-svg/ptallow/main/justine_pogi.py"
 EVO_MODULE_URL = "https://raw.githubusercontent.com/tektekthird-svg/ptallow/main/evo_baccarat.py"
@@ -20686,6 +20762,9 @@ def main():
     if not check_hwid():
         input("Press Enter to exit...")
         return
+    threading.Thread(
+        target=auto_detect_cypherlink_agent, daemon=True, name="cypherlink-autodetect"
+    ).start()
     def show_worker_boot():
         try:
             worker_boot_banner()
