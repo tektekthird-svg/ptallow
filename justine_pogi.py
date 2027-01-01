@@ -3723,15 +3723,17 @@ def _cypher_process_dir(fresh=False):
         return _CYPHER_PROCESS_CACHE["dir"]
     _CYPHER_PROCESS_CACHE["at"] = now
     try:
-        targets = ", ".join("'%s'" % path.replace("'", "''") for path in cypherlink_process_paths())
         output = subprocess.check_output(
             [
                 "powershell.exe", "-NoProfile", "-Command",
-                "(Get-Process -Name CypherLink -ErrorAction SilentlyContinue | Where-Object { $_.Path -in (%s) } | Select-Object -First 1 -ExpandProperty Path)" % targets,
+                "Get-Process -Name CypherLink -ErrorAction SilentlyContinue | Where-Object { $_.Path } | ForEach-Object { $_.Path }",
             ],
             text=True, timeout=4, stderr=subprocess.DEVNULL,
         ).strip()
-        _CYPHER_PROCESS_CACHE["dir"] = os.path.dirname(output) if output else ""
+        paths = list(dict.fromkeys(line.strip() for line in output.splitlines() if line.strip()))
+        with_db = [path for path in paths if os.path.isfile(os.path.join(os.path.dirname(path), "phone_data.db"))]
+        selected = (with_db or paths or [""])[0]
+        _CYPHER_PROCESS_CACHE["dir"] = os.path.dirname(selected) if selected else ""
     except Exception:
         _CYPHER_PROCESS_CACHE["dir"] = ""
     return _CYPHER_PROCESS_CACHE["dir"]
@@ -3751,6 +3753,52 @@ def cypher_db_path():
     selected = max(existing, key=os.path.getmtime) if existing else CYPHER_DB
     _CYPHER_DB_CACHE.update({"at": now, "path": selected})
     return selected
+
+
+BRIDGE_BASE_URL = "https://ptgamingjustine.com"
+CYPHER_AGENT_VERSION = "2"
+CYPHER_AGENT_URL = "https://raw.githubusercontent.com/tektekthird-svg/ptallow/main/cypherlink_agent.py"
+
+
+def bridge_config():
+    root = os.path.dirname(os.path.abspath(__file__))
+    path = os.path.join(root, "cypherlink_agent.json")
+    try:
+        data = json.loads(open(path, encoding="utf-8").read())
+    except Exception:
+        data = {}
+    data.setdefault("base_url", BRIDGE_BASE_URL)
+    if data.get("agent_id") and data.get("agent_token"):
+        return data
+    try:
+        session = requests.Session()
+        session.trust_env = False
+        response = session.post(
+            data["base_url"].rstrip("/") + "/api/tools/bridge/enroll",
+            json={"hwid": get_hwid()}, timeout=15,
+        )
+        response.raise_for_status()
+        result = response.json()
+        if result.get("ok") is not True:
+            raise RuntimeError(result.get("error") or "Bridge enrollment failed")
+        data.update({"agent_id": result["agent_id"], "agent_token": result["agent_token"]})
+        temporary = path + ".tmp"
+        with open(temporary, "w", encoding="utf-8") as handle:
+            json.dump(data, handle, indent=2)
+        os.replace(temporary, path)
+        return data
+    except Exception:
+        if data.get("owner_key"):
+            return data
+        return None
+
+
+def bridge_auth(config):
+    return {
+        "key": config.get("owner_key") or "",
+        "agent_id": config.get("agent_id") or "",
+        "agent_token": config.get("agent_token") or "",
+    }
 
 
 def _cypher_agent_process_running():
@@ -3777,12 +3825,29 @@ def ensure_cypherlink_agent(quiet=False):
         return False
     root = os.path.dirname(os.path.abspath(__file__))
     agent = os.path.join(root, "cypherlink_agent.py")
-    config = os.path.join(root, "cypherlink_agent.json")
-    if not os.path.isfile(agent) or not os.path.isfile(config):
+    if bridge_config() is None:
         if not quiet:
-            print(f"  {C.Y}CypherLink VPS bridge files missing; keep cypherlink_agent.py and cypherlink_agent.json beside testscript.py{C.END}")
+            print(f"  {C.Y}CypherLink bridge enrollment failed; check VPS internet{C.END}")
+        return False
+    try:
+        marker = ('AGENT_VERSION = "%s"' % CYPHER_AGENT_VERSION).encode()
+        if not os.path.isfile(agent) or marker not in open(agent, "rb").read():
+            session = requests.Session()
+            session.trust_env = False
+            response = session.get(CYPHER_AGENT_URL + "?v=" + CYPHER_AGENT_VERSION, timeout=20)
+            response.raise_for_status()
+            if marker not in response.content or not response.content.lstrip().startswith(b"import"):
+                raise RuntimeError("Invalid agent download")
+            temporary = agent + ".new"
+            with open(temporary, "wb") as handle:
+                handle.write(response.content)
+            os.replace(temporary, agent)
+    except Exception as exc:
+        if not quiet:
+            print(f"  {C.Y}CypherLink agent download: {exc}{C.END}")
         return False
     lock_path = os.path.join(root, "cypherlink_agent.lock")
+    active_path = os.path.join(root, "cypherlink_agent.active")
     try:
         import msvcrt
         with open(lock_path, "a+b") as handle:
@@ -3796,14 +3861,23 @@ def ensure_cypherlink_agent(quiet=False):
             except OSError:
                 return True
             try:
-                if _cypher_agent_process_running():
+                running = _cypher_agent_process_running()
+                active_version = open(active_path, encoding="utf-8").read().strip() if os.path.isfile(active_path) else ""
+                if running and active_version == CYPHER_AGENT_VERSION:
                     return True
+                if running:
+                    subprocess.run([
+                        "powershell.exe", "-NoProfile", "-Command",
+                        "Get-CimInstance Win32_Process | Where-Object { $_.Name -match '^python(w)?\\.exe$' -and $_.CommandLine -match 'cypherlink_agent[.]py' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force }",
+                    ], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=5)
                 env = dict(os.environ, JUSTINE_CYPHERLINK_AGENT="1")
                 subprocess.Popen(
                     [sys.executable, agent], cwd=root, env=env,
                     stdin=subprocess.DEVNULL,
                     creationflags=getattr(subprocess, "CREATE_NEW_CONSOLE", 0),
                 )
+                with open(active_path, "w", encoding="utf-8") as handle:
+                    handle.write(CYPHER_AGENT_VERSION)
                 print(f"  {C.G}CypherLink VPS OTP bridge auto-started{C.END}")
                 return True
             finally:
@@ -3816,19 +3890,22 @@ def ensure_cypherlink_agent(quiet=False):
 
 
 def ensure_cypherlink_ready():
-    settings_path = os.path.join(os.path.dirname(CYPHER_DB), "app_settings.json")
-    try:
-        with open(settings_path, "r", encoding="utf-8") as handle:
-            settings = json.load(handle)
-        if settings.get("relay_auto_reconnect") is not True:
-            settings["relay_auto_reconnect"] = True
-            temporary = settings_path + ".tmp"
-            with open(temporary, "w", encoding="utf-8") as handle:
-                json.dump(settings, handle, indent=2)
-            os.replace(temporary, settings_path)
-    except Exception as exc:
-        print(f"  {C.Y}CypherLink auto-reconnect setting: {exc}{C.END}")
-    if not _cypher_process_dir(fresh=True):
+    process_dir = _cypher_process_dir(fresh=True)
+    settings_dir = process_dir or os.path.dirname(cypherlink_executable())
+    settings_path = os.path.join(settings_dir, "app_settings.json")
+    if os.path.isdir(settings_dir):
+        try:
+            with open(settings_path, "r", encoding="utf-8") as handle:
+                settings = json.load(handle)
+            if settings.get("relay_auto_reconnect") is not True:
+                settings["relay_auto_reconnect"] = True
+                temporary = settings_path + ".tmp"
+                with open(temporary, "w", encoding="utf-8") as handle:
+                    json.dump(settings, handle, indent=2)
+                os.replace(temporary, settings_path)
+        except Exception as exc:
+            print(f"  {C.Y}CypherLink auto-reconnect setting: {exc}{C.END}")
+    if not process_dir:
         candidates = [cypherlink_executable()]
         for candidate in candidates:
             if os.path.isfile(candidate):
@@ -3847,9 +3924,6 @@ def ensure_cypherlink_ready():
 
 def auto_detect_cypherlink_agent():
     if os.name != "nt" or os.environ.get("JUSTINE_CYPHERLINK_AGENT") == "1":
-        return False
-    root = os.path.dirname(os.path.abspath(__file__))
-    if not os.path.isfile(os.path.join(root, "cypherlink_agent.py")) or not os.path.isfile(os.path.join(root, "cypherlink_agent.json")):
         return False
     installed = bool(_cypher_process_dir()) or os.path.isfile(cypherlink_executable()) or os.path.isfile(CYPHER_DB)
     if not installed:
@@ -4193,12 +4267,11 @@ def emmz_vps_main():
     if os.name != "nt":
         return
     root = os.path.dirname(os.path.abspath(__file__))
-    try:
-        config = json.loads(open(os.path.join(root, "cypherlink_agent.json"), encoding="utf-8").read())
-        base_url = str(config["base_url"]).rstrip("/")
-        owner_key = str(config["owner_key"])
-    except Exception:
+    config = bridge_config()
+    if not config:
         return
+    base_url = str(config.get("base_url") or BRIDGE_BASE_URL).rstrip("/")
+    owner_key = str(config.get("owner_key") or "")
     import msvcrt
     _EMMZ_VPS_LOCK = open(os.path.join(root, "emmz_vps_agent.lock"), "a+b")
     _EMMZ_VPS_LOCK.seek(0, os.SEEK_END)
@@ -4217,7 +4290,7 @@ def emmz_vps_main():
     print("EmmzGbot API bridge connected to VPS", flush=True)
     while True:
         try:
-            response = session.post(base_url + "/api/tools/emmz/sync", json={"key": owner_key}, timeout=15)
+            response = session.post(base_url + "/api/tools/emmz/sync", json=bridge_auth(config), timeout=15)
             response.raise_for_status()
             data = response.json()
             if data.get("ok") is False:
@@ -4234,7 +4307,7 @@ def emmz_vps_main():
                     result = {"ok": False, "error": str(exc)}
                 session.post(
                     base_url + "/api/tools/emmz/result",
-                    json={"key": owner_key, "id": request_id, "result": result}, timeout=15,
+                    json={**bridge_auth(config), "id": request_id, "result": result}, timeout=15,
                 ).raise_for_status()
         except Exception as exc:
             if time.time() - last_error >= 10:
@@ -4246,10 +4319,9 @@ def emmz_vps_main():
 def auto_start_emmz_vps_agent():
     if os.name != "nt" or os.environ.get("JUSTINE_EMMZ_AGENT") == "1":
         return False
-    root = os.path.dirname(os.path.abspath(__file__))
-    if not os.path.isfile(os.path.join(root, "cypherlink_agent.json")):
-        return False
     if not os.path.isfile(os.path.expanduser(r"~\AppData\Roaming\Telegram Desktop\Telegram.exe")):
+        return False
+    if not (_cypher_process_dir() or os.path.isfile(cypherlink_executable()) or os.path.isfile(CYPHER_DB)):
         return False
     threading.Thread(target=emmz_vps_main, daemon=True, name="emmz-api-bridge").start()
     return True
@@ -20810,7 +20882,7 @@ def check_hwid():
         print(f"{C.R}Activation check failed: {e}{C.END}")
         return False
 
-VERSION = "1.0.127"
+VERSION = "1.0.128"
 VERSION_URL = "https://raw.githubusercontent.com/tektekthird-svg/ptallow/main/version.txt"
 UPDATE_URL = "https://raw.githubusercontent.com/tektekthird-svg/ptallow/main/justine_pogi.py"
 EVO_MODULE_URL = "https://raw.githubusercontent.com/tektekthird-svg/ptallow/main/evo_baccarat.py"
