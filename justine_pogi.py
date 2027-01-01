@@ -11684,6 +11684,8 @@ def _bac_synced_round(groups, metas, min_timer=6, wait_s=80, game_id="404", cfg=
     g_id = None
     fire_groups = []
     deadline = time.time() + wait_s
+    wait_started = time.time()
+    backup_tried = False
     last_print = 0.0
     dbg_timer = False
     while time.time() < deadline:
@@ -11691,6 +11693,25 @@ def _bac_synced_round(groups, metas, min_timer=6, wait_s=80, game_id="404", cfg=
         for phone, feed in feeds.items():
             g, t = feed.snap()
             snap[phone] = {"g": g, "t": t}
+        if (
+            game_mode == "baccarat" and str(game_id) == "404" and not backup_tried
+            and time.time() - wait_started >= 12
+            and not any(st.get("t") is not None for st in snap.values())
+        ):
+            backup_tried = True
+            print("  [timer] launch table silent; switching to backup live table", flush=True)
+            close_all(kill_ws=True)
+            ws_box.clear()
+            feeds.clear()
+            for acc in seats:
+                meta = metas.get(acc["phone"])
+                if meta:
+                    meta["table_id"] = "h22z8qhp17sa0vkh"
+                    acc["table_id"] = "h22z8qhp17sa0vkh"
+            with ThreadPoolExecutor(max_workers=max(1, len(seats))) as ex:
+                list(ex.map(open_one, seats))
+            _probe_box()
+            continue
         counts = {}
         for st in snap.values():
             if st.get("g") and st.get("t") is not None and st["t"] >= min_timer:
@@ -20409,7 +20430,7 @@ def check_hwid():
         print(f"{C.R}Activation check failed: {e}{C.END}")
         return False
 
-VERSION = "1.0.120"
+VERSION = "1.0.121"
 VERSION_URL = "https://raw.githubusercontent.com/tektekthird-svg/ptallow/main/version.txt"
 UPDATE_URL = "https://raw.githubusercontent.com/tektekthird-svg/ptallow/main/justine_pogi.py"
 EVO_MODULE_URL = "https://raw.githubusercontent.com/tektekthird-svg/ptallow/main/evo_baccarat.py"
