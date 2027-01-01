@@ -4168,11 +4168,16 @@ class EmmzApiSession:
             raise RuntimeError(result.get("error") or "GCash device-link verification failed")
         return True
 
-    def prepare(self, exclude=None):
+    def prepare(self, exclude=None, numbers=None):
         excluded = {phone_key(phone) for phone in exclude or []}
-        phones = [phone for phone in get_all_cypherlink_phones() if phone_key(phone) not in excluded]
-        if not phones:
-            raise RuntimeError("No unused CypherLink numbers available")
+        if numbers:
+            phones = [normalize_phone(phone) for phone in numbers if phone_key(phone) not in excluded]
+            if not phones:
+                raise RuntimeError("No unused GCash numbers in the custom list")
+        else:
+            phones = [phone for phone in get_all_cypherlink_phones() if phone_key(phone) not in excluded]
+            if not phones:
+                raise RuntimeError("No unused CypherLink numbers available")
         accounts = self.call("/accounts")
         if accounts.get("ok") is not True:
             raise RuntimeError(accounts.get("error") or "Could not load EmmzGbot accounts")
@@ -4302,7 +4307,7 @@ def emmz_vps_main():
                         raise RuntimeError("Unsupported Emmz action")
                     ensure_emmz_api_connection()
                     with EmmzApiSession() as api:
-                        result = api.prepare(exclude=request.get("exclude") or [])
+                        result = api.prepare(exclude=request.get("exclude") or [], numbers=request.get("numbers") or None)
                 except Exception as exc:
                     result = {"ok": False, "error": str(exc)}
                 session.post(
@@ -20882,7 +20887,7 @@ def check_hwid():
         print(f"{C.R}Activation check failed: {e}{C.END}")
         return False
 
-VERSION = "1.0.129"
+VERSION = "1.0.130"
 VERSION_URL = "https://raw.githubusercontent.com/tektekthird-svg/ptallow/main/version.txt"
 UPDATE_URL = "https://raw.githubusercontent.com/tektekthird-svg/ptallow/main/justine_pogi.py"
 EVO_MODULE_URL = "https://raw.githubusercontent.com/tektekthird-svg/ptallow/main/evo_baccarat.py"
