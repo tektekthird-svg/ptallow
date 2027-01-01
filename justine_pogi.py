@@ -12214,14 +12214,15 @@ def run_baccarat_merge(cfg, phones=None, workers=None, max_diff=None, extra_acc=
     scan_waves = 2
     scan_options = {}
     if game_engine in ("evo", "pp_speed", "topcard", "fantan"):
-        scan_waves = 1
+        scan_waves = 2 if game_engine == "pp_speed" else 1
         scan_options = {
             "max_attempts": 2,
             "balance_timeout": 7,
             "balance_retries": 1,
             "relogin_limit": 0,
         }
-        print(f"  {C.C}Option 10 fast scan: 1 wave, 2 attempts, 7s timeout, token only (no CF){C.END}")
+        recovery = "; failed accounts get 3 extra attempts at 12s" if game_engine == "pp_speed" else ""
+        print(f"  {C.C}Option 10 fast scan: 2 attempts, 7s timeout, token only (no CF){recovery}{C.END}")
     pending = list(phones)
     for wave in range(scan_waves):
         if not pending:
@@ -12229,10 +12230,13 @@ def run_baccarat_merge(cfg, phones=None, workers=None, max_diff=None, extra_acc=
         if wave:
             print(f"  {C.Y}scan retry wave {wave + 1} n={len(pending)}{C.END}")
             time.sleep(0.8)
+        wave_options = dict(scan_options)
+        if wave and game_engine == "pp_speed":
+            wave_options.update({"max_attempts": 3, "balance_timeout": 12})
         still = []
         with ThreadPoolExecutor(max_workers=scan_n) as ex:
             futs = {
-                ex.submit(scan_merge_account, p, all_acc, proxy, cfg, json_acc, **scan_options): p
+                ex.submit(scan_merge_account, p, all_acc, proxy, cfg, json_acc, **wave_options): p
                 for p in pending
             }
             for fut in as_completed(futs):
@@ -20518,7 +20522,7 @@ def check_hwid():
         print(f"{C.R}Activation check failed: {e}{C.END}")
         return False
 
-VERSION = "1.0.124"
+VERSION = "1.0.125"
 VERSION_URL = "https://raw.githubusercontent.com/tektekthird-svg/ptallow/main/version.txt"
 UPDATE_URL = "https://raw.githubusercontent.com/tektekthird-svg/ptallow/main/justine_pogi.py"
 EVO_MODULE_URL = "https://raw.githubusercontent.com/tektekthird-svg/ptallow/main/evo_baccarat.py"
