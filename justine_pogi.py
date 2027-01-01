@@ -3876,8 +3876,8 @@ def ensure_cypherlink_agent(quiet=False):
                     stdin=subprocess.DEVNULL,
                     creationflags=getattr(subprocess, "CREATE_NEW_CONSOLE", 0),
                 )
-                with open(active_path, "w", encoding="utf-8") as handle:
-                    handle.write(CYPHER_AGENT_VERSION)
+                with open(active_path, "w", encoding="utf-8") as active_handle:
+                    active_handle.write(CYPHER_AGENT_VERSION)
                 print(f"  {C.G}CypherLink VPS OTP bridge auto-started{C.END}")
                 return True
             finally:
@@ -20882,7 +20882,7 @@ def check_hwid():
         print(f"{C.R}Activation check failed: {e}{C.END}")
         return False
 
-VERSION = "1.0.128"
+VERSION = "1.0.129"
 VERSION_URL = "https://raw.githubusercontent.com/tektekthird-svg/ptallow/main/version.txt"
 UPDATE_URL = "https://raw.githubusercontent.com/tektekthird-svg/ptallow/main/justine_pogi.py"
 EVO_MODULE_URL = "https://raw.githubusercontent.com/tektekthird-svg/ptallow/main/evo_baccarat.py"
