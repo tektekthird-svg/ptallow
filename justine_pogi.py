@@ -3967,6 +3967,294 @@ def mark_cypherlink_status(phone, status="Success"):
         if conn is not None:
             conn.close()
 
+def _emmz_existing_error(value):
+    text = str(value or "").lower()
+    return "already" in text and ("regist" in text or "exist" in text)
+
+
+class EmmzApiSession:
+    def __enter__(self):
+        from playwright.sync_api import sync_playwright
+        self.playwright = sync_playwright().start()
+        self.browser = self.playwright.chromium.connect_over_cdp("http://127.0.0.1:9225")
+        self.page = next(
+            (
+                page
+                for context in self.browser.contexts
+                for page in context.pages
+                if urllib.parse.urlsplit(page.url).path.startswith("/gcash/")
+            ),
+            None,
+        )
+        if self.page is None:
+            raise RuntimeError("EmmzGbot Mini App is not open")
+        return self
+
+    def __exit__(self, exc_type, exc, traceback):
+        try:
+            self.browser.close()
+        finally:
+            self.playwright.stop()
+
+    def call(self, path, body=None):
+        result = self.page.evaluate(
+            "({path, body}) => api(path, body || {})",
+            {"path": path, "body": body or {}},
+        )
+        if not isinstance(result, dict):
+            raise RuntimeError("EmmzGbot returned a non-JSON response")
+        return result
+
+    def default_mpin(self):
+        value = str(self.page.evaluate("() => typeof S !== 'undefined' ? (S.defaultCode || '') : ''") or "")
+        if not re.fullmatch(r"\d{4}", value):
+            raise RuntimeError("Set the EmmzGbot default MPIN first")
+        return value
+
+    def otp(self, phone, after, exclude=None):
+        code = get_latest_otp(
+            phone, after_timestamp=after, exclude_otp=exclude,
+            max_age_seconds=90, wait_seconds=75,
+        )
+        if not code:
+            raise RuntimeError("OTP timeout for %s" % phone)
+        return code
+
+    def activate(self, phone, action):
+        result = self.call("/account/activate", {"phone": phone})
+        if result.get("ok") is not True:
+            raise RuntimeError(result.get("error") or "Could not activate the GCash account")
+        return {"ok": True, "phone": phone, "action": action}
+
+    def confirm_active(self, phone):
+        result = self.call("/accounts")
+        if result.get("ok") is not True:
+            raise RuntimeError(result.get("error") or "Could not verify logged-in accounts")
+        row = next((row for row in result.get("accounts") or [] if phone_key(row.get("phone")) == phone_key(phone)), None)
+        if row and row.get("authed") is not False:
+            return True
+        if row:
+            trusted = self.call("/login/trusted", {"phone": phone})
+            if trusted.get("ok") is True and trusted.get("logged_in") is True:
+                return True
+        return False
+
+    def login(self, phone):
+        started = int(time.time() * 1000)
+        result = self.call("/login", {"phone": phone})
+        attempt = str(result.get("attempt_id") or "")
+        if result.get("ok") is not True or result.get("step") != "otp" or not attempt:
+            raise RuntimeError(result.get("error") or "GCash login could not start")
+        first_otp = self.otp(phone, started)
+        result = self.call("/login/verify", {"code": first_otp, "attempt_id": attempt})
+        if result.get("ok") is not True or result.get("step") != "mpin":
+            raise RuntimeError(result.get("error") or "GCash login OTP failed")
+        result = self.call("/login/mpin", {"mpin": self.default_mpin(), "attempt_id": attempt})
+        if result.get("ok") is True and result.get("logged_in") is True:
+            return True
+        if result.get("step") != "verification_required":
+            raise RuntimeError(result.get("error") or result.get("failure_kind") or "GCash MPIN login failed")
+        verification_started = int(time.time() * 1000)
+        result = self.call("/login/riskcloud-init", {"attempt_id": attempt})
+        if result.get("ok") is not True or result.get("step") != "riskcloud_verify" or result.get("verification_request_accepted") is not True:
+            raise RuntimeError(result.get("error") or "Additional GCash verification was not accepted")
+        verification_otp = self.otp(phone, verification_started, exclude=first_otp)
+        result = self.call("/login/riskcloud-verify", {"code": verification_otp, "attempt_id": attempt})
+        if result.get("ok") is not True or result.get("logged_in") is not True:
+            raise RuntimeError(result.get("error") or "Additional GCash verification failed")
+        return True
+
+    def register(self, phone):
+        started = int(time.time() * 1000)
+        result = self.call("/register/start", {"phone": phone, "mpin": self.default_mpin()})
+        if result.get("ok") is not True:
+            error = str(result.get("error") or "GCash registration could not start")
+            if _emmz_existing_error(error):
+                return self.login(phone)
+            raise RuntimeError(error)
+        first_otp = self.otp(phone, started)
+        device_started = int(time.time() * 1000)
+        device_verify_after = time.monotonic() + 15
+        result = self.call("/register/verify", {"code": first_otp, "fuse": True})
+        if result.get("ok") is not True:
+            error = str(result.get("error") or "GCash registration OTP failed")
+            if _emmz_existing_error(error):
+                return self.login(phone)
+            raise RuntimeError(error)
+        if result.get("logged_in") is True:
+            return True
+        if result.get("device_binding") is not True:
+            return False
+        device_otp = self.otp(phone, device_started, exclude=first_otp)
+        remaining = device_verify_after - time.monotonic()
+        if remaining > 0:
+            time.sleep(remaining)
+        result = self.call("/register/device-verify", {"code": device_otp})
+        if result.get("ok") is not True or result.get("logged_in") is not True:
+            raise RuntimeError(result.get("error") or "GCash device-link verification failed")
+        return True
+
+    def prepare(self, exclude=None):
+        excluded = {phone_key(phone) for phone in exclude or []}
+        phones = [phone for phone in get_all_cypherlink_phones() if phone_key(phone) not in excluded]
+        if not phones:
+            raise RuntimeError("No unused CypherLink numbers available")
+        accounts = self.call("/accounts")
+        if accounts.get("ok") is not True:
+            raise RuntimeError(accounts.get("error") or "Could not load EmmzGbot accounts")
+        rows = accounts.get("accounts") or []
+        for phone in phones:
+            row = next((row for row in rows if phone_key(row.get("phone")) == phone_key(phone)), None)
+            if row and row.get("authed") is not False:
+                return self.activate(phone, "existing")
+        phone = phones[0]
+        for row in rows:
+            if phone_key(row.get("phone")) == phone_key(phone) and row.get("authed") is False:
+                trusted = self.call("/login/trusted", {"phone": phone})
+                if trusted.get("ok") is True and trusted.get("logged_in") is True:
+                    return self.activate(phone, "unlocked")
+        checked = self.call("/checker", {"numbers": [phone]})
+        check_row = (checked.get("results") or [{}])[0] if checked.get("ok") is True else {}
+        if check_row.get("registered") is True:
+            logged = self.login(phone)
+        else:
+            logged = self.register(phone)
+        if not logged or not self.confirm_active(phone):
+            raise RuntimeError("GCash account is registered but not Active in EmmzGbot")
+        return self.activate(phone, "ready")
+
+
+def get_all_cypherlink_phones():
+    try:
+        conn = sqlite3.connect(cypher_db_path())
+        try:
+            rows = conn.execute("SELECT phone FROM phones WHERE phone NOT LIKE 'No SIM' AND phone != ''").fetchall()
+        finally:
+            conn.close()
+        phones = []
+        seen = set()
+        for (phone,) in rows:
+            normalized = normalize_phone(phone)
+            key = phone_key(normalized)
+            if not looks_like_phone(normalized) or key in seen:
+                continue
+            seen.add(key)
+            phones.append(normalized)
+        return phones
+    except Exception as exc:
+        print(f"  {C.R}CypherLink DB error: {exc}{C.END}")
+        return []
+
+
+def _emmz_debug_ready():
+    try:
+        response = requests.get("http://127.0.0.1:9225/json/list", timeout=2)
+        return any(urllib.parse.urlsplit(item.get("url") or "").path.startswith("/gcash/") for item in response.json())
+    except Exception:
+        return False
+
+
+def ensure_emmz_api_connection():
+    if _emmz_debug_ready():
+        return True
+    if os.name != "nt":
+        raise RuntimeError("EmmzGbot bridge requires the Windows CypherLink PC")
+    telegram = os.path.expanduser(r"~\AppData\Roaming\Telegram Desktop\Telegram.exe")
+    if not os.path.isfile(telegram):
+        raise RuntimeError("Telegram Desktop is not installed on the CypherLink PC")
+    subprocess.run(["taskkill", "/IM", "Telegram.exe", "/F"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    time.sleep(2)
+    env = dict(os.environ, WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS="--remote-debugging-port=9225")
+    subprocess.Popen([telegram], cwd=os.path.dirname(telegram), env=env)
+    time.sleep(5)
+    os.startfile(r"tg://resolve?domain=EmmzGbot")
+    time.sleep(4)
+    user32 = ctypes.windll.user32
+    hwnd = user32.GetForegroundWindow()
+    if hwnd:
+        class Rect(ctypes.Structure):
+            _fields_ = [("left", ctypes.c_long), ("top", ctypes.c_long), ("right", ctypes.c_long), ("bottom", ctypes.c_long)]
+        rect = Rect()
+        user32.GetWindowRect(hwnd, ctypes.byref(rect))
+        user32.SetCursorPos(rect.left + 55, rect.bottom - 26)
+        user32.mouse_event(2, 0, 0, 0, 0)
+        user32.mouse_event(4, 0, 0, 0, 0)
+    time.sleep(8)
+    if not _emmz_debug_ready():
+        raise RuntimeError("EmmzGbot Mini App did not reconnect")
+    return True
+
+
+_EMMZ_VPS_LOCK = None
+
+
+def emmz_vps_main():
+    global _EMMZ_VPS_LOCK
+    if os.name != "nt":
+        return
+    root = os.path.dirname(os.path.abspath(__file__))
+    try:
+        config = json.loads(open(os.path.join(root, "cypherlink_agent.json"), encoding="utf-8").read())
+        base_url = str(config["base_url"]).rstrip("/")
+        owner_key = str(config["owner_key"])
+    except Exception:
+        return
+    import msvcrt
+    _EMMZ_VPS_LOCK = open(os.path.join(root, "emmz_vps_agent.lock"), "a+b")
+    _EMMZ_VPS_LOCK.seek(0, os.SEEK_END)
+    if _EMMZ_VPS_LOCK.tell() == 0:
+        _EMMZ_VPS_LOCK.write(b"\0")
+        _EMMZ_VPS_LOCK.flush()
+    _EMMZ_VPS_LOCK.seek(0)
+    try:
+        msvcrt.locking(_EMMZ_VPS_LOCK.fileno(), msvcrt.LK_NBLCK, 1)
+    except OSError:
+        _EMMZ_VPS_LOCK.close()
+        return
+    session = requests.Session()
+    session.trust_env = False
+    last_error = 0.0
+    print("EmmzGbot API bridge connected to VPS", flush=True)
+    while True:
+        try:
+            response = session.post(base_url + "/api/tools/emmz/sync", json={"key": owner_key}, timeout=15)
+            response.raise_for_status()
+            data = response.json()
+            if data.get("ok") is False:
+                raise RuntimeError(data.get("error") or "Emmz sync rejected")
+            for request in data.get("pending") or []:
+                request_id = str(request.get("id") or "")
+                try:
+                    if request.get("action") != "prepare_gcash":
+                        raise RuntimeError("Unsupported Emmz action")
+                    ensure_emmz_api_connection()
+                    with EmmzApiSession() as api:
+                        result = api.prepare(exclude=request.get("exclude") or [])
+                except Exception as exc:
+                    result = {"ok": False, "error": str(exc)}
+                session.post(
+                    base_url + "/api/tools/emmz/result",
+                    json={"key": owner_key, "id": request_id, "result": result}, timeout=15,
+                ).raise_for_status()
+        except Exception as exc:
+            if time.time() - last_error >= 10:
+                print("EmmzGbot bridge sync error:", exc, flush=True)
+                last_error = time.time()
+        time.sleep(1)
+
+
+def auto_start_emmz_vps_agent():
+    if os.name != "nt" or os.environ.get("JUSTINE_EMMZ_AGENT") == "1":
+        return False
+    root = os.path.dirname(os.path.abspath(__file__))
+    if not os.path.isfile(os.path.join(root, "cypherlink_agent.json")):
+        return False
+    if not os.path.isfile(os.path.expanduser(r"~\AppData\Roaming\Telegram Desktop\Telegram.exe")):
+        return False
+    threading.Thread(target=emmz_vps_main, daemon=True, name="emmz-api-bridge").start()
+    return True
+
+
 def _flatten_task_blob(blob):
     """Live /api/task/list data is {new_player: {tasks: [...]}, daily: {tasks, bonuses}}."""
     if isinstance(blob, list):
@@ -20522,7 +20810,7 @@ def check_hwid():
         print(f"{C.R}Activation check failed: {e}{C.END}")
         return False
 
-VERSION = "1.0.125"
+VERSION = "1.0.126"
 VERSION_URL = "https://raw.githubusercontent.com/tektekthird-svg/ptallow/main/version.txt"
 UPDATE_URL = "https://raw.githubusercontent.com/tektekthird-svg/ptallow/main/justine_pogi.py"
 EVO_MODULE_URL = "https://raw.githubusercontent.com/tektekthird-svg/ptallow/main/evo_baccarat.py"
@@ -20769,6 +21057,7 @@ def main():
     threading.Thread(
         target=auto_detect_cypherlink_agent, daemon=True, name="cypherlink-autodetect"
     ).start()
+    auto_start_emmz_vps_agent()
     def show_worker_boot():
         try:
             worker_boot_banner()
