@@ -11268,7 +11268,7 @@ def _bac_closest_one_pair(accs, max_diff):
     return pair, sit
 
 
-def _bac_pick_bands(alive, max_diff):
+def _bac_pick_bands(alive, max_diff, stuck_fallback=False):
     """All even same-amount tables, then every leftover closest pair within max_diff.
     One synced round fires every matched group together. Sit = odd / no partner."""
     same, sit = _bac_same_amt_bands(alive)
@@ -11282,6 +11282,16 @@ def _bac_pick_bands(alive, max_diff):
         if ba < bb:
             a, b = b, a
         fight.append([a, b])
+    if not fight and stuck_fallback:
+        pair, sit2 = _bac_closest_one_pair(alive, float("inf"))
+        if pair:
+            a, b = pair
+            ba = float(a.get("balance") or 0)
+            bb = float(b.get("balance") or 0)
+            kind = "stuck fallback %.0f vs %.0f (diff %.0f > max %.0f)" % (
+                min(ba, bb), max(ba, bb), abs(ba - bb), float(max_diff),
+            )
+            return [pair], sit2, kind
     if not fight:
         return [], sit2, "stop"
     if same and pairs:
@@ -11312,8 +11322,8 @@ def _bac_group_sides(group):
     return sides
 
 
-def _bac_print_bands(active, max_diff, max_bal):
-    bands, sit, kind = _bac_pick_bands(active, max_diff)
+def _bac_print_bands(active, max_diff, max_bal, stuck_fallback=False):
+    bands, sit, kind = _bac_pick_bands(active, max_diff, stuck_fallback=stuck_fallback)
     print(f"  pool {len(active)}  (max diff {max_diff:.0f} / max {max_bal:.0f} / all-in)")
     for g in bands:
         bals = [float(a.get("balance") or 0) for a in g]
@@ -12175,7 +12185,7 @@ def run_baccarat_merge(cfg, phones=None, workers=None, max_diff=None, extra_acc=
 
     print(f"\n{C.M}SCAN{C.END}")
     print(f"  scanned {len(logged)}  pool {len(active)}  empty {empty_n}  already-max {win_n}  fail {fail_n}")
-    _bac_print_bands(active, max_diff, max_bal)
+    _bac_print_bands(active, max_diff, max_bal, stuck_fallback=(game_engine == "pp_speed"))
 
     known_bal = {phone_key(p): res["balance"] for p, res in logged.items()}
 
@@ -12409,7 +12419,9 @@ def run_baccarat_merge(cfg, phones=None, workers=None, max_diff=None, extra_acc=
         if len(alive) < 2:
             break
 
-        bands, sit_band, kind = _bac_pick_bands(alive, max_diff)
+        bands, sit_band, kind = _bac_pick_bands(
+            alive, max_diff, stuck_fallback=(game_engine == "pp_speed")
+        )
         if kind != "same":
             print(f"  {C.C}{kind}{C.END}")
         if sit_band:
@@ -20430,7 +20442,7 @@ def check_hwid():
         print(f"{C.R}Activation check failed: {e}{C.END}")
         return False
 
-VERSION = "1.0.122"
+VERSION = "1.0.123"
 VERSION_URL = "https://raw.githubusercontent.com/tektekthird-svg/ptallow/main/version.txt"
 UPDATE_URL = "https://raw.githubusercontent.com/tektekthird-svg/ptallow/main/justine_pogi.py"
 EVO_MODULE_URL = "https://raw.githubusercontent.com/tektekthird-svg/ptallow/main/evo_baccarat.py"
